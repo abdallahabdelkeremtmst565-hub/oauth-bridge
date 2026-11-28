@@ -14,10 +14,12 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -477,6 +479,20 @@ func run(a *Args) int {
 		return 126
 	}
 	pw.Close()
+	sigc := make(chan os.Signal, 1)
+	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	go func() {
+		sg := <-sigc
+		cmd.Process.Kill()
+		os.RemoveAll(tmp)
+		code := 130
+		if sg == syscall.SIGTERM {
+			code = 143
+		} else if sg == syscall.SIGHUP {
+			code = 129
+		}
+		os.Exit(code)
+	}()
 	if a.Web >= 0 {
 		if err := b.startWeb(); err != nil {
 			fmt.Fprintln(os.Stderr, "oauth-bridge: cannot start the web page:", err)
