@@ -76,8 +76,8 @@ func catch(argv []string) int {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if ok {
-			io.WriteString(w, "<h2>Signed in. You can close this tab.</h2>")
-			fmt.Fprintln(os.Stderr, "oauth-bridge catch: delivered "+msg)
+			io.WriteString(w, "<h2>Callback sent to the tool.</h2><p>"+html.EscapeString(msg)+"</p><p>Check the tool's own output to confirm the login finished.</p>")
+			fmt.Fprintln(os.Stderr, "oauth-bridge catch: sent: "+msg)
 			select {
 			case done <- true:
 			default:
