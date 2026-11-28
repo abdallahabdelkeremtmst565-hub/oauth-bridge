@@ -82,7 +82,7 @@ func looksLikeSignin(raw string) bool {
 	return false
 }
 
-func buildCallback(pasted string, t *Target, allowState bool, warn func(string)) (string, error) {
+func buildCallback(pasted string, t *Target, allowState bool, warn func(string), allowBare bool) (string, error) {
 	pasted = strings.TrimSpace(pasted)
 	if m := loopbackRE.FindString(pasted); m != "" {
 		pasted = m
@@ -127,8 +127,11 @@ func buildCallback(pasted string, t *Target, allowState bool, warn func(string))
 	case strings.Contains(pasted, "="):
 		path, query = t.Path, strings.TrimLeft(pasted, "?")
 	default:
+		if t.State != "" && !allowBare && !allowState {
+			return "", errors.New("a bare code cannot be checked against this login's state. Paste the full address of the failed page (http://localhost:PORT/...?code=...&state=...), or pass --allow-bare-code to accept the code without the check")
+		}
 		if warn != nil && t.State != "" {
-			warn("WARNING: you pasted a bare code, so the state check cannot run (the bridge supplies the state itself). Paste the full address of the failed page to get the check.")
+			warn("WARNING: you pasted a bare code, so the state check cannot run (the bridge supplies the state itself).")
 		}
 		path = t.Path
 		v := url.Values{"code": {pasted}}
