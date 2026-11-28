@@ -2,7 +2,7 @@
 
 > **Pre-release (0.3.x, not tagged).** Still going through the test gate.
 > Verified on Linux (Python 3.10): 37 unit and end-to-end tests, a 17-check stress and abuse script, and real logins against a real OIDC server (Dex 2.46) with two real CLIs: `oauth2c` and `kubelogin` (kubectl oidc-login). A wrong `state` is refused, and two logins fighting for one callback port fail cleanly. The experimental Go port (`go/`) passes the same suite except `--pty` and `--stdin-code`, which it does not have yet.
-> **Known failure:** the GitHub Actions macOS jobs currently fail (23 of 35 tests timed out waiting for the sign-in URL when last run). Cause not found yet; Linux CI passes. **Not verified yet:** Windows (the code has `.cmd` shims but has never been run), macOS beyond CI, gh/glab/firebase/aws/az/rclone, Claude Code with a real account (the sign-up was refused for a throwaway email), and long soaks beyond a few minutes. Treat anything the list below does not tie to a test as intended behaviour.
+> CI: Ubuntu and macOS (Python 3.10, 3.12, 3.13) all pass on the latest commit. macOS had failed before because Python's HTTP server stalled on a reverse-DNS lookup when binding; that is fixed. **Not verified yet:** Windows (the code has `.cmd` shims but has never been run), macOS by hand (CI only), gh/glab/firebase/aws/az/rclone, Claude Code with a real account (the sign-up was refused for a throwaway email), and long soaks beyond a few minutes. Treat anything the list below does not tie to a test as intended behaviour.
 
 Log in to a CLI on a machine that has no browser, without port forwarding and without editing the CLI.
 
