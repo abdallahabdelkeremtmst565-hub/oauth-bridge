@@ -65,20 +65,24 @@ def parse_auth_url(url):
     redirect, else None."""
     try:
         parts = urllib.parse.urlsplit(url)
-    except ValueError:
-        return None
+    except ValueError as e:
+        raise BridgeError(f"malformed sign-in URL: {e}")
     qs = urllib.parse.parse_qs(parts.query)
     redirect = (qs.get("redirect_uri") or qs.get("redirect_url") or [None])[0]
     if not redirect:
         return None
-    r = urllib.parse.urlsplit(redirect)
+    try:
+        r = urllib.parse.urlsplit(redirect)
+        port = r.port
+    except ValueError as e:
+        raise BridgeError(f"malformed redirect_uri in the sign-in URL: {e}")
     host = r.hostname or ""
     if host not in LOOPBACK_HOSTS and f"[{host}]" not in LOOPBACK_HOSTS:
         return None
-    if not r.port:
+    if not port:
         return None
     return {
-        "port": r.port,
+        "port": port,
         "path": r.path or "/",
         "redirect_uri": redirect,
         "state": (qs.get("state") or [None])[0],
@@ -86,11 +90,14 @@ def parse_auth_url(url):
 
 
 def looks_like_signin(url):
-    qs = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+    try:
+        qs = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+    except ValueError:
+        return False
     return any(k in qs for k in ("client_id", "response_type", "redirect_uri"))
 
 
-def build_callback(pasted, target, allow_state_mismatch=False):
+def build_callback(pasted, target, allow_state_mismatch=False, warn=None):
     """Turn what the user pasted into the exact loopback URL to replay.
 
     Accepts a full callback URL, a path+query, a query string, or a bare code.
@@ -108,21 +115,28 @@ def build_callback(pasted, target, allow_state_mismatch=False):
     if not pasted:
         raise BridgeError("nothing pasted")
     if re.match(r"^https?://", pasted, re.I):
-        p = urllib.parse.urlsplit(pasted)
+        try:
+            p = urllib.parse.urlsplit(pasted)
+            pport = p.port
+        except ValueError as e:
+            raise BridgeError(f"malformed callback URL: {e}")
         host = p.hostname or ""
         if host not in LOOPBACK_HOSTS:
             raise BridgeError(
                 f"refusing to forward to {host!r}: the callback must point at "
                 "localhost / 127.0.0.1 (copy the URL from the page that failed to load)"
             )
-        if p.port != target["port"]:
+        if pport != target["port"]:
             raise BridgeError(
-                f"callback port {p.port} does not match the tool's listener on "
+                f"callback port {pport} does not match the tool's listener on "
                 f"{target['port']}; make sure you pasted the URL from this login"
             )
         path, query = p.path or target["path"], p.query
     elif pasted.startswith("/"):
-        p = urllib.parse.urlsplit(pasted)
+        try:
+            p = urllib.parse.urlsplit(pasted)
+        except ValueError as e:
+            raise BridgeError(f"malformed callback: {e}")
         path, query = p.path, p.query
     elif "=" in pasted:
         path, query = target["path"], pasted.lstrip("?")
@@ -137,11 +151,19 @@ def build_callback(pasted, target, allow_state_mismatch=False):
     if "error" not in qs and "code" not in qs and "oauth_token" not in qs:
         raise BridgeError("that does not look like a callback: no code= or error= in it")
     got_state = (qs.get("state") or [None])[0]
-    if target.get("state") and got_state != target["state"] and not allow_state_mismatch:
-        raise BridgeError(
-            "state in the pasted URL does not match this login attempt "
-            "(stale tab or a different login). Start over or pass --allow-state-mismatch"
-        )
+    expected = target.get("state")
+    if expected and got_state != expected:
+        if not allow_state_mismatch:
+            raise BridgeError(
+                "state in the pasted URL does not match this login attempt "
+                "(missing or different: stale tab or a different login). Start over or pass --allow-state-mismatch"
+            )
+        if warn:
+            warn("WARNING: --allow-state-mismatch is on and the callback's state "
+                 + ("is missing" if not got_state else "does not match")
+                 + "; forwarding it anyway, so a callback from another login or a forged one would be accepted")
+    elif not expected and warn:
+        warn("WARNING: the sign-in URL carried no state, so this callback cannot be checked against the login")
     return f"http://127.0.0.1:{target['port']}{path}" + (f"?{query}" if query else "")
 
 
@@ -505,6 +527,7 @@ class Bridge:
         self.signin = None  # parsed target of the latest loopback sign-in
         self.signin_url = None
         self.lock = threading.Lock()
+        self.deliver_lock = threading.RLock()  # check, deliver and close happen as one step
         self.delivered = False
         self.proc = None
         self.web_token = secrets.token_urlsafe(9)
@@ -558,7 +581,12 @@ class Bridge:
             if url in self.seen_urls or not looks_like_signin(url):
                 return
             self.seen_urls.append(url)
-            target = parse_auth_url(url)
+            try:
+                target = parse_auth_url(url)
+            except BridgeError as e:
+                self.emit("error", message=str(e))
+                self.say(f"oauth-bridge: ignoring a sign-in URL: {e}")
+                return
             if target is None and self.signin is not None:
                 return  # keep waiting on the loopback sign-in we already have
             self.signin, self.signin_url = target, url
@@ -589,8 +617,16 @@ class Bridge:
             self.say("")
 
     # ---- delivering a callback ------------------------------------------
+    def warn(self, msg):
+        self.emit("warning", message=msg)
+        print("oauth-bridge: " + msg, file=sys.stderr, flush=True)  # always shown, even with --json
+
     def deliver(self, pasted):
         """Validate and replay one pasted callback. Returns (ok, message)."""
+        with self.deliver_lock:
+            return self._deliver(pasted)
+
+    def _deliver(self, pasted):
         if self.args.stdin_code and self.proc is not None and not re.search(r"https?://(localhost|127\.0\.0\.1|\[::1\])", pasted):
             # tools such as `claude auth login` also accept the code typed into their own prompt
             try:
@@ -607,7 +643,7 @@ class Bridge:
         if not target:
             return False, "no sign-in URL has been seen yet"
         try:
-            url = build_callback(pasted, target, self.args.allow_state_mismatch)
+            url = build_callback(pasted, target, self.args.allow_state_mismatch, warn=self.warn)
             status = replay(url, wait=self.args.listener_wait)
         except BridgeError as e:
             self.emit("error", message=str(e))
@@ -726,15 +762,29 @@ class Bridge:
                 sub = self._gate()
                 if sub is None:
                     return
-                n = int(self.headers.get("Content-Length", 0))
+                try:
+                    n = int(self.headers.get("Content-Length", 0))
+                except ValueError:
+                    n = -1
+                if n < 0:
+                    self.send_error(400, "bad Content-Length")
+                    return
                 raw = self.rfile.read(min(n, 65536)).decode("utf-8", "replace")
                 pasted = raw if sub == "/cb" and not raw.startswith("cb=") else (urllib.parse.parse_qs(raw).get("cb") or [""])[0]
-                ok, msg = bridge.deliver(pasted)
-                if ok:
-                    if not bridge.args.reusable_link:
-                        bridge.web_closed = True
-                else:
-                    bridge.bad_attempts += 1
+                with bridge.deliver_lock:  # two simultaneous requests: only one can consume the link
+                    bad = bridge.web_state()
+                    if bad:
+                        ok = None
+                    else:
+                        ok, msg = bridge.deliver(pasted)
+                        if ok:
+                            if not bridge.args.reusable_link:
+                                bridge.web_closed = True
+                        else:
+                            bridge.bad_attempts += 1
+                if ok is None:
+                    self.send_error(*bad)
+                    return
                 if sub == "/cb":
                     data = json.dumps({"ok": ok, "message": msg}).encode()
                     self.send_response(200 if ok else 400)
@@ -819,6 +869,9 @@ class Bridge:
 
     def run(self):
         a = self.args
+        if a.allow_state_mismatch:
+            self.warn("WARNING: --allow-state-mismatch turns off the OAuth state check. A callback from a "
+                      "different login, or one crafted by someone else, will be forwarded to the tool.")
         tmp = tempfile.mkdtemp(prefix="oauth-bridge-")
         spool = os.path.join(tmp, "urls.txt")
         open(spool, "w").close()
@@ -951,7 +1004,7 @@ def main(argv=None):
     p.add_argument("--url-timeout", type=int, default=60, help="seconds to wait for a sign-in URL (default 60)")
     p.add_argument("--callback-timeout", type=int, default=0, help="warn if no callback arrives within N seconds")
     p.add_argument("--listener-wait", type=float, default=20.0, help="seconds to keep retrying the tool's listener (default 20)")
-    p.add_argument("--allow-state-mismatch", action="store_true", help="skip the OAuth state check (not recommended)")
+    p.add_argument("--allow-state-mismatch", action="store_true", help="skip the OAuth state check. UNSAFE: forged or stale callbacks get forwarded (a warning is printed)")
     p.add_argument("--stdin-code", action="store_true", help="send pasted text that is not a localhost URL (for example a code shown by the sign-in page) to the tool's own prompt")
     p.add_argument("--child-stdin", action="store_true", help="pass our stdin to the command")
     p.add_argument("--version", action="version", version=__version__)
