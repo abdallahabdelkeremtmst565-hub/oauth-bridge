@@ -1,7 +1,7 @@
 # oauth-bridge
 
 > **Pre-release (0.3.x, not tagged).** Still going through the test gate.
-> Verified on Linux (Python 3.10): 50 unit and end-to-end tests, a 17-check stress and abuse script, and real logins against a real OIDC server (Dex 2.46) with two real CLIs: `oauth2c` and `kubelogin` (kubectl oidc-login). A wrong `state` is refused, and two logins fighting for one callback port fail cleanly. The experimental Go port (`go/`) passes the same suite (50, 2 skipped: `--pty` and `--stdin-code`, which it does not have yet) plus its own Go tests. Go has not run on macOS CI.
+> Verified on Linux (Python 3.10): 50 unit and end-to-end tests, a 17-check stress and abuse script, and real logins against a real OIDC server (Dex 2.46) with two real CLIs: `oauth2c` and `kubelogin` (kubectl oidc-login). A wrong `state` is refused, and two logins fighting for one callback port fail cleanly. The experimental Go port (`go/`) passes the same suite (50, 2 skipped: `--pty` and `--stdin-code`, which it does not have yet) plus its own Go tests.
 > CI (measured on the latest run, not assumed): Python on Ubuntu and macOS (3.10, 3.12, 3.13) passes. Go on Ubuntu passes. Go on macOS first failed with a toolchain error from the Go 1.22 test binary on the macOS runner (`missing LC_UUID load command`, before any of this project's code ran); with the current stable Go it passes (vet, unit tests and build; the end-to-end suite on the Go binary was run on Linux only). **Windows fails**: the Go build and unit tests pass there, but the Python end-to-end suite fails (the tests assume POSIX tools, signals and file modes; for example `xdg-open` and mode 0700). Windows is not supported. macOS had failed earlier because Python's HTTP server stalled on a reverse-DNS lookup when binding; that is fixed. **Not verified yet:** macOS by hand (CI only), gh/glab/firebase/aws/az/rclone, Claude Code with a real account, and long soaks beyond a few minutes. A live `gh auth login --web` run completed with the bridge as a wrapper, but the device flow needs no callback, so the bridge only passed the text through and did not help with it. Treat anything the list below does not tie to a test as intended behaviour.
 
 Log in to a CLI on a machine that has no browser, without port forwarding and without editing the CLI.
@@ -188,7 +188,7 @@ Where Handback is better: it has a native phone app with a history, a queue, and
 
 ## Tested
 
-`python -m unittest discover -s tests` runs 37 tests, including real end-to-end logins (OAuth 2.0 authorization code with PKCE) against a local test server and a stand-in CLI. They cover tools that call `xdg-open`, tools that use Python's `webbrowser`, tools that only print the URL, stdin paste, file hand-off, bare-code paste, a wrong `state`, a foreign host, a wrong port, device-code passthrough, exit codes, the `--web` page (including a wrong secret path and a bad paste), `--pty`, noisy pastes, the timeout warnings, `catch` finishing a real login by itself, one-time and expiring and locked links, and QR codes decoded by an independent reader. See `docs/demo.txt` for a recorded run.
+`python -m unittest discover -s tests` runs 50 tests, including real end-to-end logins (OAuth 2.0 authorization code with PKCE) against a local test server and a stand-in CLI. They cover tools that call `xdg-open`, tools that use Python's `webbrowser`, tools that only print the URL, stdin paste, file hand-off, bare-code paste, a wrong `state`, a foreign host, a wrong port, device-code passthrough, exit codes, the `--web` page (including a wrong secret path and a bad paste), `--pty`, noisy pastes, the timeout warnings, `catch` finishing a real login by itself, one-time and expiring and locked links, and QR codes decoded by an independent reader. See `docs/demo.txt` for a recorded run.
 
 Real-server checks (not in the unit suite, they need Dex and the CLIs installed): `oauth2c` against Dex finished a full login with the callback carried by the bridge; `kubelogin` did too. `kubelogin` opens a page on its own localhost listener that redirects to the real sign-in page, so the bridge follows that one loopback hop to find the link. A tampered `state` was refused in every case.
 
@@ -221,7 +221,7 @@ Use `--link-ttl` and `--max-attempts` as well. These recipes are documented here
 
 ## How this compares (from the other projects' own docs)
 
-I read each project's README. Where I could not find a project, I say so instead of guessing.
+I read each project's README. I did not run these projects, and this is not a benchmark.
 
 | | oauth-bridge | gclpr ([repo](https://github.com/rupor-github/gclpr)) |
 |---|---|---|
@@ -232,7 +232,17 @@ I read each project's README. Where I could not find a project, I say so instead
 | Windows | Not supported (CI run fails) | Documented, with a tray app |
 | Where oauth-bridge is weaker | You copy and paste a URL; gclpr, once set up, is smoother and its transport is authenticated by keys | |
 
-"remdev" and "Remote Loopback Auth Relay" (named in a review): I searched and could not identify a project under those names, so they are not compared. Send the links and I will add them.
+Other projects found since (read from their READMEs, not run by me):
+
+| Project | What it does | Setup it needs | Compared with oauth-bridge |
+|---|---|---|---|
+| [Hitch](https://github.com/EngoDev/hitch) | Wraps a login command in a PTY and forwards the callback over an SSH reverse tunnel | SSH; Linux installer | Closest to this project. Smoother once set up. oauth-bridge needs no SSH for the paste path |
+| [remdev](https://github.com/ricardoraposo/remdev) | Opens the browser locally and forwards random localhost ports over SSH | A Mac plus a Linux server; alpha | Also useful for dev servers. More setup |
+| [Remote Loopback Auth Relay](https://github.com/tanmay-starslab/remote-loopback-auth-relay) | VS Code extension that relays loopback auth callbacks, asks for confirmation | VS Code Remote | Only inside the editor. oauth-bridge works for any CLI |
+| [codex-remote-login](https://github.com/codertesla/codex-remote-login) | Temporary SSH tunnel for Codex login (port 1455) | SSH | Made for one tool |
+| [oauth-redirect-relay](https://github.com/baileywickham/oauth-redirect-relay) | Shared redirect address through a relay, for apps you control | Integration, hosting, a key | Needs changes to the OAuth app; oauth-bridge does not |
+
+Paste and `catch` are different paths: paste needs nothing on the browser machine but a copy and paste; `catch` finishes the login without a paste but needs a connection to the bridge.
 
 ## What "delivered" means
 
@@ -252,7 +262,7 @@ No real third-party provider (Google, GitHub, Microsoft, and so on) has been tes
 
 ## State check and `--allow-state-mismatch`
 
-By default the bridge forwards a callback only if its `state` equals the one in the sign-in URL. A missing or different `state` is refused. `--allow-state-mismatch` turns that off. That is unsafe: a callback from another login, or one crafted by someone else, gets forwarded, which opens the door to login CSRF and session fixation. The bridge prints a warning when the flag is on and again each time a mismatch is skipped (also as a JSON `warning` event). If the sign-in URL carries no `state` at all, the bridge cannot check anything and warns. A bare code pasted on its own is bound to the current login's state.
+By default the bridge forwards a callback only if its `state` equals the one in the sign-in URL. A missing or different `state` is refused. `--allow-state-mismatch` turns that off. That is unsafe: a callback from another login, or one crafted by someone else, gets forwarded, which opens the door to login CSRF and session fixation. The bridge prints a warning when the flag is on and again each time a mismatch is skipped (also as a JSON `warning` event). If the sign-in URL carries no `state` at all, the bridge cannot check anything and warns. A bare code pasted on its own is NOT checked: the bridge adds the expected state itself, so it only warns. Paste the full address of the failed page to get the state check.
 
 ## Limits
 
