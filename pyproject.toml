@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "oauth-bridge"
-version = "0.2.0"
+version = "0.3.0"
 description = "Finish a localhost OAuth login on a machine with no browser: wrap any login command."
 readme = "README.md"
 license = {text = "MIT"}
