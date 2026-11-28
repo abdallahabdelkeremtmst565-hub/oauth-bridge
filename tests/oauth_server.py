@@ -63,7 +63,12 @@ def make_server(port=0):
             st.tokens.append(tok)
             self._send(200, json.dumps({"access_token": tok, "token_type": "bearer"}).encode(), ctype="application/json")
 
-    srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+    class _Fast(ThreadingHTTPServer):
+        def server_bind(self):  # skip socket.getfqdn(), which can stall on macOS
+            import socketserver
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
+    srv = _Fast(("127.0.0.1", port), H)
     srv.state = st
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
