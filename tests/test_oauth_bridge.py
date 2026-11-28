@@ -399,6 +399,17 @@ class V3(Base):
         self.assertIn("one-time link", err)
 
 
+class NoProbeOfCallback(Base):
+    def test_bridge_never_probes_the_tools_own_callback_address(self):
+        # the tool echoes its callback address (as oauth2c does) while listening; a probe would abort its login
+        r = Run(["--json", "--callback-file", self.cb], self.cli("print", extra=["--print-redirect"]))
+        ev = r.wait_event("signin_url")
+        time.sleep(1.5)
+        open(self.cb, "w").write(human_signs_in(ev["url"]))
+        self.assertEqual(r.finish(), 0)
+        self.assertTrue(self.token().startswith("tok_"))
+
+
 class StateFlag(Base):
     def test_flag_prints_startup_warning_and_event(self):
         r = Run(["--json", "--allow-state-mismatch", "--callback-file", self.cb], self.cli("print", timeout=6))
