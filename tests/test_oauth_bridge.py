@@ -1,4 +1,4 @@
-import json, os, subprocess, sys, tempfile, threading, time, unittest, urllib.parse, urllib.request
+import json, os, signal, stat, subprocess, sys, tempfile, threading, time, unittest, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -341,6 +341,45 @@ class LocalStartPage(Base):
         open(self.cb, "w").write(human_signs_in(ev["url"]))
         self.assertEqual(r.finish(), 0)
         self.assertTrue((self.token() or "").startswith("tok"), self.token())
+
+
+class Defensive(Base):
+    """Secrets and temp files: the authorization code must never be printed, and the
+    private temp directory must be 0700 while running and gone afterwards."""
+
+    def _tmpenv(self):
+        d = tempfile.mkdtemp(prefix="obtest-tmp-")
+        return d, dict(os.environ, TMPDIR=d)
+
+    def test_38_code_never_in_output_and_tmp_private_then_removed(self):
+        d, env = self._tmpenv()
+        r = Run(["--json", "--callback-file", self.cb], self.cli("xdg"), env=env)
+        ev = r.wait_event("signin_url")
+        dirs = [x for x in os.listdir(d) if x.startswith("oauth-bridge-")]
+        self.assertEqual(len(dirs), 1)
+        mode = stat.S_IMODE(os.stat(os.path.join(d, dirs[0])).st_mode)
+        self.assertEqual(mode, 0o700, oct(mode))
+        cb = human_signs_in(ev["url"])
+        code = urllib.parse.parse_qs(urllib.parse.urlsplit(cb).query)["code"][0]
+        open(self.cb, "w").write(cb)
+        self.assertEqual(r.finish(), 0)
+        out = json.dumps(r.events) + "".join(r.err)
+        self.assertNotIn(code, out)
+        self.assertNotIn("code=", out)
+        self.assertEqual([x for x in os.listdir(d) if x.startswith("oauth-bridge-")], [])
+
+    def test_39_bad_paste_and_sigterm_leave_no_code_and_no_tmp(self):
+        d, env = self._tmpenv()
+        r = Run(["--json", "--callback-file", self.cb], self.cli("xdg", timeout=30), env=env)
+        r.wait_event("signin_url")
+        secret = "SUPERSECRETCODE123"
+        open(self.cb, "w").write("http://localhost:1/cb?code=%s&state=wrong" % secret)
+        time.sleep(1.5)
+        r.p.send_signal(signal.SIGTERM)
+        r.finish()
+        out = json.dumps(r.events) + "".join(r.err)
+        self.assertNotIn(secret, out)
+        self.assertEqual([x for x in os.listdir(d) if x.startswith("oauth-bridge-")], [], "temp dir left behind after SIGTERM")
 
 
 class QR(unittest.TestCase):
