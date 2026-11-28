@@ -15,6 +15,7 @@ listener on this machine. Standard library only, Python 3.10+.
 import argparse
 import html
 import http.server
+import http.client
 import json
 import os
 import re
@@ -509,8 +510,37 @@ class Bridge:
             print(text, file=sys.stderr, flush=True)
 
     # ---- URL intake -----------------------------------------------------
+    def resolve_local_start(self, url):
+        """Some tools (kubelogin) open http://localhost:PORT/ , a start page on their
+        own listener that redirects to the real sign-in page. Follow that one hop
+        (loopback only, no body read) and return the Location it points to."""
+        try:
+            p = urllib.parse.urlsplit(url)
+            if p.scheme != "http" or (p.hostname or "") not in LOOPBACK_HOSTS or not p.port:
+                return None
+            conn = http.client.HTTPConnection(p.hostname, p.port, timeout=3)
+            conn.request("GET", (p.path or "/") + (("?" + p.query) if p.query else ""))
+            r = conn.getresponse()
+            loc = r.getheader("Location") if r.status in (301, 302, 303, 307, 308) else None
+            conn.close()
+            if loc and looks_like_signin(loc) and loc.startswith(("http://", "https://")):
+                return loc
+        except (OSError, ValueError, http.client.HTTPException):
+            pass
+        return None
+
     def offer_url(self, url):
         url = url.rstrip(".,;")
+        if not looks_like_signin(url) and url not in self.seen_urls and re.match(r"http://(localhost|127\.0\.0\.1|\[::1\]):\d+", url):
+            loc = None
+            for _ in range(10):  # the listener may need a moment to come up
+                loc = self.resolve_local_start(url)
+                if loc or self.proc is None or self.proc.poll() is not None:
+                    break
+                time.sleep(0.3)
+            if loc:
+                self.seen_urls.append(url)
+                url = loc
         with self.lock:
             if url in self.seen_urls or not looks_like_signin(url):
                 return
@@ -548,6 +578,17 @@ class Bridge:
     # ---- delivering a callback ------------------------------------------
     def deliver(self, pasted):
         """Validate and replay one pasted callback. Returns (ok, message)."""
+        if self.args.stdin_code and self.proc is not None and not re.search(r"https?://(localhost|127\.0\.0\.1|\[::1\])", pasted):
+            # tools such as `claude auth login` also accept the code typed into their own prompt
+            try:
+                self.proc.stdin.write((pasted.strip() + "\n").encode())
+                self.proc.stdin.flush()
+            except (OSError, ValueError, AttributeError):
+                return False, "the tool is not reading its input any more"
+            self.delivered = True
+            self.emit("code_sent_to_tool")
+            self.say("oauth-bridge: sent what you pasted to the tool's own prompt. Waiting for the tool to finish...")
+            return True, "sent to the tool's prompt"
         with self.lock:
             target = self.signin
         if not target:
@@ -618,6 +659,8 @@ class Bridge:
         bridge = self
 
         class H(http.server.BaseHTTPRequestHandler):
+            timeout = 3  # every socket read has a deadline (slow or half-open clients)
+
             def log_message(self, *a):
                 pass
 
@@ -691,7 +734,27 @@ class Bridge:
                 self._page()
 
         host = self.args.web_host
-        self.web_srv = http.server.ThreadingHTTPServer((host, self.args.web or 0), H)
+        class Capped(http.server.ThreadingHTTPServer):
+            daemon_threads = True
+            request_queue_size = 128
+            slots = threading.BoundedSemaphore(64)  # at most 64 requests in flight
+
+            def process_request(self, request, client_address):
+                if not self.slots.acquire(blocking=False):
+                    try:
+                        request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    except OSError:
+                        pass
+                    return self.shutdown_request(request)
+                return super().process_request(request, client_address)
+
+            def process_request_thread(self, request, client_address):
+                try:
+                    super().process_request_thread(request, client_address)
+                finally:
+                    self.slots.release()
+
+        self.web_srv = Capped((host, self.args.web or 0), H)
         self.web_port = self.web_srv.server_address[1]
         threading.Thread(target=self.web_srv.serve_forever, daemon=True).start()
         self.emit("web", url=self.web_url())
@@ -770,7 +833,8 @@ class Bridge:
                 reader = lambda n: os.read(master, n)
             else:
                 proc = subprocess.Popen(
-                    [exe] + a.command[1:], env=env, stdin=None if a.child_stdin else subprocess.DEVNULL,
+                    [exe] + a.command[1:], env=env,
+                    stdin=subprocess.PIPE if a.stdin_code else (None if a.child_stdin else subprocess.DEVNULL),
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 reader = proc.stdout.read1 if hasattr(proc.stdout, "read1") else proc.stdout.read
         except PermissionError:
@@ -863,6 +927,7 @@ def main(argv=None):
     p.add_argument("--callback-timeout", type=int, default=0, help="warn if no callback arrives within N seconds")
     p.add_argument("--listener-wait", type=float, default=20.0, help="seconds to keep retrying the tool's listener (default 20)")
     p.add_argument("--allow-state-mismatch", action="store_true", help="skip the OAuth state check (not recommended)")
+    p.add_argument("--stdin-code", action="store_true", help="send pasted text that is not a localhost URL (for example a code shown by the sign-in page) to the tool's own prompt")
     p.add_argument("--child-stdin", action="store_true", help="pass our stdin to the command")
     p.add_argument("--version", action="version", version=__version__)
     p.add_argument("command", nargs=argparse.REMAINDER)
