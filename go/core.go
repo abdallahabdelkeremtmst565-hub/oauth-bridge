@@ -35,10 +35,12 @@ func isLoopback(h string) bool {
 	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
-func parseAuthURL(raw string) *Target {
+// parseAuthURL returns (nil, nil) when the URL has no loopback redirect, and an error
+// when it is malformed (bad port or unparsable), so callers never see a panic or port 0.
+func parseAuthURL(raw string) (*Target, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("malformed sign-in URL: %v", err)
 	}
 	q := u.Query()
 	redirect := q.Get("redirect_uri")
@@ -46,18 +48,24 @@ func parseAuthURL(raw string) *Target {
 		redirect = q.Get("redirect_url")
 	}
 	if redirect == "" {
-		return nil
+		return nil, nil
 	}
 	r, err := url.Parse(redirect)
-	if err != nil || !isLoopback(r.Hostname()) || r.Port() == "" {
-		return nil
+	if err != nil {
+		return nil, fmt.Errorf("malformed redirect_uri in the sign-in URL: %v", err)
 	}
-	port, _ := strconv.Atoi(r.Port())
+	if !isLoopback(r.Hostname()) || r.Port() == "" {
+		return nil, nil
+	}
+	port, err := strconv.Atoi(r.Port())
+	if err != nil || port < 1 || port > 65535 {
+		return nil, fmt.Errorf("malformed redirect_uri in the sign-in URL: bad port %q", r.Port())
+	}
 	p := r.Path
 	if p == "" {
 		p = "/"
 	}
-	return &Target{Port: port, Path: p, State: q.Get("state"), RedirectURI: redirect}
+	return &Target{Port: port, Path: p, State: q.Get("state"), RedirectURI: redirect}, nil
 }
 
 func looksLikeSignin(raw string) bool {
@@ -74,7 +82,7 @@ func looksLikeSignin(raw string) bool {
 	return false
 }
 
-func buildCallback(pasted string, t *Target, allowState bool) (string, error) {
+func buildCallback(pasted string, t *Target, allowState bool, warn func(string)) (string, error) {
 	pasted = strings.TrimSpace(pasted)
 	if m := loopbackRE.FindString(pasted); m != "" {
 		pasted = m
@@ -90,12 +98,19 @@ func buildCallback(pasted string, t *Target, allowState bool) (string, error) {
 	case schemeRE.MatchString(pasted):
 		p, err := url.Parse(pasted)
 		if err != nil {
-			return "", errors.New("could not read that URL")
+			return "", fmt.Errorf("malformed callback URL: %v", err)
 		}
 		if !isLoopback(p.Hostname()) {
 			return "", fmt.Errorf("refusing to forward to %q: the callback must point at localhost / 127.0.0.1 (copy the URL from the page that failed to load)", p.Hostname())
 		}
-		pp, _ := strconv.Atoi(p.Port())
+		pp := 0
+		if p.Port() != "" {
+			var perr error
+			pp, perr = strconv.Atoi(p.Port())
+			if perr != nil || pp < 1 || pp > 65535 {
+				return "", fmt.Errorf("malformed callback URL: bad port %q", p.Port())
+			}
+		}
 		if pp != t.Port {
 			return "", fmt.Errorf("callback port %d does not match the tool's listener on %d; make sure you pasted the URL from this login", pp, t.Port)
 		}
@@ -104,7 +119,10 @@ func buildCallback(pasted string, t *Target, allowState bool) (string, error) {
 			path = t.Path
 		}
 	case strings.HasPrefix(pasted, "/"):
-		p, _ := url.Parse(pasted)
+		p, perr := url.Parse(pasted)
+		if perr != nil {
+			return "", fmt.Errorf("malformed callback: %v", perr)
+		}
 		path, query = p.Path, p.RawQuery
 	case strings.Contains(pasted, "="):
 		path, query = t.Path, strings.TrimLeft(pasted, "?")
@@ -120,8 +138,19 @@ func buildCallback(pasted string, t *Target, allowState bool) (string, error) {
 	if !qs.Has("error") && !qs.Has("code") && !qs.Has("oauth_token") {
 		return "", errors.New("that does not look like a callback: no code= or error= in it")
 	}
-	if t.State != "" && qs.Get("state") != t.State && !allowState {
-		return "", errors.New("state in the pasted URL does not match this login attempt (stale tab or a different login). Start over or pass --allow-state-mismatch")
+	if t.State != "" && qs.Get("state") != t.State {
+		if !allowState {
+			return "", errors.New("state in the pasted URL does not match this login attempt (missing or different: stale tab or a different login). Start over or pass --allow-state-mismatch")
+		}
+		if warn != nil {
+			what := "does not match"
+			if qs.Get("state") == "" {
+				what = "is missing"
+			}
+			warn("WARNING: --allow-state-mismatch is on and the callback's state " + what + "; forwarding it anyway, so a callback from another login or a forged one would be accepted")
+		}
+	} else if t.State == "" && warn != nil {
+		warn("WARNING: the sign-in URL carried no state, so this callback cannot be checked against the login")
 	}
 	out := fmt.Sprintf("http://127.0.0.1:%d%s", t.Port, path)
 	if query != "" {
