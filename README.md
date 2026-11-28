@@ -60,7 +60,7 @@ If the sign-in has no loopback redirect (device-code flows), it shows the link a
 pipx install git+https://github.com/abdallahabdelkeremtmst565-hub/oauth-bridge
 ```
 
-or copy `oauth_bridge.py`. It is one file, standard library only. Written for Python 3.8+. Local runs were on 3.10; CI runs 3.8, 3.10 and 3.12 on Linux, and 3.10 and 3.12 on macOS.
+or copy `oauth_bridge.py`. It is one file, standard library only. Needs Python 3.10+. CI runs 3.10, 3.12 and 3.13 on Linux and macOS.
 
 ## Use
 
@@ -147,7 +147,7 @@ Handback is a paid app for the same problem ([gethandback.com](https://gethandba
 |---|---|---|
 | Price | $7.99 | free, MIT |
 | Source | closed | open |
-| Where it runs | Mac, iPhone, iPad | any OS with Python 3.8+ (Linux and macOS tested) |
+| Where it runs | Mac, iPhone, iPad | any OS with Python 3.10+ (Linux and macOS in CI) |
 | Needs | tailnet + the app on your phone | nothing else |
 | Browser used to sign in | the phone | any browser, any device, or an agent's cloud browser |
 | Changes the CLI | no | no |
