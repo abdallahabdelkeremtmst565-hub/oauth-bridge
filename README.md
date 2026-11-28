@@ -1,7 +1,7 @@
 # oauth-bridge
 
 > **Pre-release (0.3.x, not tagged).** Still going through the test gate.
-> Verified on Linux (Python 3.10): 37 unit and end-to-end tests, a 17-check stress and abuse script, and real logins against a real OIDC server (Dex 2.46) with two real CLIs: `oauth2c` and `kubelogin` (kubectl oidc-login). A wrong `state` is refused, and two logins fighting for one callback port fail cleanly. The experimental Go port (`go/`) passes the same suite except `--pty` and `--stdin-code`, which it does not have yet.
+> Verified on Linux (Python 3.10): 46 unit and end-to-end tests, a 17-check stress and abuse script, and real logins against a real OIDC server (Dex 2.46) with two real CLIs: `oauth2c` and `kubelogin` (kubectl oidc-login). A wrong `state` is refused, and two logins fighting for one callback port fail cleanly. The experimental Go port (`go/`) passes the same suite (46, 2 skipped: `--pty` and `--stdin-code`, which it does not have yet) plus its own Go tests. Go has not run on macOS CI.
 > CI: Ubuntu and macOS (Python 3.10, 3.12, 3.13) all pass on the latest commit. macOS had failed before because Python's HTTP server stalled on a reverse-DNS lookup when binding; that is fixed. **Not verified yet:** Windows (the code has `.cmd` shims but has never been run), macOS by hand (CI only), gh/glab/firebase/aws/az/rclone, Claude Code with a real account (the sign-up was refused for a throwaway email), and long soaks beyond a few minutes. Treat anything the list below does not tie to a test as intended behaviour.
 
 Log in to a CLI on a machine that has no browser, without port forwarding and without editing the CLI.
@@ -174,7 +174,7 @@ Handback ([gethandback.com](https://gethandback.com/)) is a polished paid app fo
 | Agent / scripted use | not its focus | `--json` events, `--callback-file` |
 | Callback safety | n/a | localhost only, port and `state` checked, link expiry and lockout |
 | Tools that need a TTY | n/a | `--pty` |
-| Tests | not public | 33 tests, CI on Linux and macOS |
+| Tests | not public | 46 tests, CI on Linux and macOS |
 
 Where Handback is better: it has a native phone app with a history, a queue, and a zero-setup pairing QR. If you live on Apple devices and want that, buy it. If you are on Linux or Windows, in a container, or the one signing in is an agent, this is free and works there.
 
@@ -198,11 +198,28 @@ Not tested yet: other real CLIs and providers. Issues with the name of the CLI a
 
 Known gap: tools that use the device flow (for example `gh auth login --web`) print a code and a fixed URL and need no callback. The bridge passes that text through but does not yet treat it as a sign-in link.
 
+## What is tested where
+
+| Feature | Linux | macOS | Windows | Real provider |
+|---|---|---|---|---|
+| Catch sign-in link, paste, replay callback (Python) | tested | CI only (Python suite) | **untested** | Dex via `oauth2c` and `kubelogin` only |
+| Same in Go binary | tested | **untested** | **untested** | Dex via `oauth2c` and `kubelogin` only |
+| `--web` one-time link, `catch`, QR | tested | CI only (Python) | **untested** | none |
+| `--pty`, `--stdin-code` | tested (Python) | CI only | **untested** | none |
+| Device-flow tools (`gh auth login --web`) | not handled as a sign-in link | - | - | none |
+
+No real third-party provider (Google, GitHub, Microsoft, and so on) has been tested. The tests run against a local test server and a local Dex instance. Do not read this as support for those providers until they are listed above.
+
+## State check and `--allow-state-mismatch`
+
+By default the bridge forwards a callback only if its `state` equals the one in the sign-in URL. A missing or different `state` is refused. `--allow-state-mismatch` turns that off. That is unsafe: a callback from another login, or one crafted by someone else, gets forwarded, which opens the door to login CSRF and session fixation. The bridge prints a warning when the flag is on and again each time a mismatch is skipped (also as a JSON `warning` event). If the sign-in URL carries no `state` at all, the bridge cannot check anything and warns. A bare code pasted on its own is bound to the current login's state.
+
 ## Limits
 
 - The callback must arrive before the tool's listener times out (often 1 to 5 minutes).
 - Tools that open a hard-coded absolute browser path instead of `xdg-open`/`$BROWSER` are still caught if they print the URL.
 - It is a paste, not an automatic tunnel. That is the trade for working anywhere.
+- Single-use web links are checked, delivered and closed under one lock, so two simultaneous requests cannot both consume it (tested with 8 at once).
 - Windows has `.cmd` launcher shims in the code but is untested. `--pty` is Unix only.
 
 ## License
