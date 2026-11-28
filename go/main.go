@@ -43,6 +43,7 @@ type Bridge struct {
 	webPort   int
 	webMsg    string
 	webClosed bool
+	deliverMu sync.Mutex // check, deliver and close are one step
 	bad       int
 	expires   time.Time
 	webSrv    *http.Server
@@ -55,6 +56,11 @@ func (b *Bridge) emit(event string, kv map[string]any) {
 	kv["event"] = event
 	j, _ := json.Marshal(kv)
 	fmt.Println(string(j))
+}
+
+func (b *Bridge) warn(msg string) {
+	b.emit("warning", map[string]any{"message": msg})
+	fmt.Fprintln(os.Stderr, "oauth-bridge: "+msg) // always shown, even with --json
 }
 
 func (b *Bridge) say(s string) {
@@ -125,7 +131,13 @@ func (b *Bridge) offerURL(raw string) {
 		return
 	}
 	b.seen[raw] = true
-	t := parseAuthURL(raw)
+	t, perr := parseAuthURL(raw)
+	if perr != nil {
+		b.mu.Unlock()
+		b.emit("error", map[string]any{"message": perr.Error()})
+		b.say("oauth-bridge: ignoring a sign-in URL: " + perr.Error())
+		return
+	}
 	if t == nil && b.signin != nil {
 		b.mu.Unlock()
 		return
@@ -162,7 +174,7 @@ func (b *Bridge) deliver(pasted string) (bool, string) {
 	if t == nil {
 		return false, "no sign-in URL has been seen yet"
 	}
-	u, err := buildCallback(pasted, t, b.a.AllowState)
+	u, err := buildCallback(pasted, t, b.a.AllowState, b.warn)
 	var status int
 	if err == nil {
 		status, err = replay(u, time.Duration(b.a.ListenerWait*float64(time.Second)))
@@ -322,6 +334,12 @@ func (b *Bridge) startWeb() error {
 			v, _ := url.ParseQuery(pasted)
 			pasted = v.Get("cb")
 		}
+		b.deliverMu.Lock()
+		if code, msg := b.webState(); code != 0 { // re-check under the lock: a simultaneous request may have used the link
+			b.deliverMu.Unlock()
+			http.Error(w, msg, code)
+			return
+		}
 		ok, msg := b.deliver(pasted)
 		b.mu.Lock()
 		if ok {
@@ -332,6 +350,7 @@ func (b *Bridge) startWeb() error {
 			b.bad++
 		}
 		b.mu.Unlock()
+		b.deliverMu.Unlock()
 		if sub == "/cb" {
 			j, _ := json.Marshal(map[string]any{"ok": ok, "message": msg})
 			w.Header().Set("Content-Type", "application/json")
@@ -454,6 +473,9 @@ func run(a *Args) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "oauth-bridge: command not found: %s\n", a.Command[0])
 		return 127
+	}
+	if a.AllowState {
+		b.warn("WARNING: --allow-state-mismatch turns off the OAuth state check. A callback from a different login, or one crafted by someone else, will be forwarded to the tool.")
 	}
 	tmp, _ := os.MkdirTemp("", "oauth-bridge-")
 	defer os.RemoveAll(tmp)
@@ -623,7 +645,7 @@ func main() {
 	fs.IntVar(&a.URLTimeout, "url-timeout", 60, "seconds to wait for a sign-in URL")
 	fs.IntVar(&a.CallbackTimeout, "callback-timeout", 0, "warn if no callback arrives within N seconds")
 	fs.Float64Var(&a.ListenerWait, "listener-wait", 20, "seconds to keep retrying the tool's listener")
-	fs.BoolVar(&a.AllowState, "allow-state-mismatch", false, "skip the OAuth state check (not recommended)")
+	fs.BoolVar(&a.AllowState, "allow-state-mismatch", false, "skip the OAuth state check. UNSAFE: forged or stale callbacks get forwarded (a warning is printed)")
 	fs.BoolVar(&a.ChildStdin, "child-stdin", false, "pass our stdin to the command")
 	ver := fs.Bool("version", false, "print version")
 	fs.Parse(fixBareWeb(os.Args[1:]))
