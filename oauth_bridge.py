@@ -565,9 +565,26 @@ class Bridge:
             pass
         return None
 
+    def may_be_start_page(self, url):
+        """Only probe http://localhost:PORT[/] URLs. Never probe the tool's own callback address:
+        a code-less hit there makes many tools (oauth2c) abort the login."""
+        if not re.match(r"http://(localhost|127\.0\.0\.1|\[::1\]):\d+", url):
+            return False
+        try:
+            p = urllib.parse.urlsplit(url)
+            port = p.port
+        except ValueError:
+            return False
+        if p.path not in ("", "/") or p.query:
+            return False
+        sig = self.signin
+        if sig is not None and sig.get("port") == port:
+            return False
+        return True
+
     def offer_url(self, url):
         url = url.rstrip(".,;")
-        if not looks_like_signin(url) and url not in self.seen_urls and re.match(r"http://(localhost|127\.0\.0\.1|\[::1\]):\d+", url):
+        if not looks_like_signin(url) and url not in self.seen_urls and self.may_be_start_page(url):
             loc = None
             for _ in range(10):  # the listener may need a moment to come up
                 loc = self.resolve_local_start(url)
