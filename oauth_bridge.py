@@ -10,7 +10,7 @@ Wrap any login command:
 It catches the sign-in URL (even when the tool tries to open a browser that does
 not exist), shows it once, then waits for you, or an agent, to hand back the URL
 the browser ended up on. The callback is replayed to the tool's own loopback
-listener on this machine. Standard library only, Python 3.8+.
+listener on this machine. Standard library only, Python 3.10+.
 """
 import argparse
 import html
