@@ -27,7 +27,7 @@ import (
 type Args struct {
 	CallbackURL, CallbackFile, WebHost, PublicHost             string
 	Web                                                        int // -1 = off
-	JSON, QR, ReusableLink, AllowState, ChildStdin             bool
+	JSON, QR, ReusableLink, AllowState, AllowBare, ChildStdin  bool
 	Timeout, URLTimeout, CallbackTimeout, LinkTTL, MaxAttempts int
 	ListenerWait                                               float64
 	Command                                                    []string
@@ -191,7 +191,7 @@ func (b *Bridge) deliver(pasted string) (bool, string) {
 	if t == nil {
 		return false, "no sign-in URL has been seen yet"
 	}
-	u, err := buildCallback(pasted, t, b.a.AllowState, b.warn)
+	u, err := buildCallback(pasted, t, b.a.AllowState, b.warn, b.a.AllowBare)
 	var status int
 	if err == nil {
 		status, err = replay(u, time.Duration(b.a.ListenerWait*float64(time.Second)))
@@ -674,6 +674,7 @@ func main() {
 	fs.IntVar(&a.CallbackTimeout, "callback-timeout", 0, "warn if no callback arrives within N seconds")
 	fs.Float64Var(&a.ListenerWait, "listener-wait", 20, "seconds to keep retrying the tool's listener")
 	fs.BoolVar(&a.AllowState, "allow-state-mismatch", false, "skip the OAuth state check. UNSAFE: forged or stale callbacks get forwarded (a warning is printed)")
+	fs.BoolVar(&a.AllowBare, "allow-bare-code", false, "accept a pasted bare code without the OAuth state check (by default the full callback address is required)")
 	fs.BoolVar(&a.ChildStdin, "child-stdin", false, "pass our stdin to the command")
 	ver := fs.Bool("version", false, "print version")
 	fs.Parse(fixBareWeb(os.Args[1:]))
