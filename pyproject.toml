@@ -8,7 +8,7 @@ version = "0.2.0"
 description = "Finish a localhost OAuth login on a machine with no browser: wrap any login command."
 readme = "README.md"
 license = {text = "MIT"}
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 classifiers = ["License :: OSI Approved :: MIT License", "Environment :: Console"]
 
 [project.scripts]
