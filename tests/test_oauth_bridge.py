@@ -7,7 +7,8 @@ sys.path.insert(0, HERE)
 import oauth_bridge as ob
 from oauth_server import make_server
 
-BRIDGE = [sys.executable, os.path.join(ROOT, "oauth_bridge.py")]
+BRIDGE = [os.environ["OAUTH_BRIDGE_BIN"]] if os.environ.get("OAUTH_BRIDGE_BIN") else [sys.executable, os.path.join(ROOT, "oauth_bridge.py")]
+IS_BIN = bool(os.environ.get("OAUTH_BRIDGE_BIN"))
 FAKECLI = [sys.executable, os.path.join(HERE, "fakecli.py")]
 
 
@@ -219,6 +220,7 @@ class Extras(Base):
         urllib.request.urlopen(urllib.request.Request(web, data=body), timeout=30).read()
         self.assertEqual(r.finish(), 0)
 
+    @unittest.skipIf(IS_BIN, "--pty is only in the Python version")
     def test_23_tty_only_tool_fails_without_pty_works_with_pty(self):
         r = Run(["--json"], self.cli("print", timeout=5, extra=["--require-tty"]))
         self.assertEqual(r.finish(), 4)
@@ -318,6 +320,27 @@ class V3(Base):
         self.assertIn("\x1b[30;47m", err)
         self.assertIn("oauth-bridge catch http://", err)
         self.assertIn("one-time link", err)
+
+
+class StdinCode(Base):
+    @unittest.skipIf(IS_BIN, "--stdin-code is only in the Python version so far")
+    def test_36_code_pasted_goes_to_tools_own_prompt(self):
+        r = Run(["--json", "--stdin-code", "--callback-file", self.cb], self.cli("print", extra=["--prompt-code"]))
+        r.wait_event("signin_url")
+        open(self.cb, "w").write("PASTED-CODE-123")
+        self.assertEqual(r.finish(), 0)
+        self.assertEqual(open(os.path.join(self.home, "token")).read(), "tok_prompt")
+
+
+class LocalStartPage(Base):
+    def test_37_tool_opens_its_own_local_page_that_redirects_to_signin(self):
+        r = Run(["--json", "--callback-file", self.cb], self.cli("startpage"))
+        ev = r.wait_event("signin_url")
+        self.assertTrue(ev["url"].startswith(self.base), ev)
+        self.assertTrue(ev["callback_port"])
+        open(self.cb, "w").write(human_signs_in(ev["url"]))
+        self.assertEqual(r.finish(), 0)
+        self.assertTrue((self.token() or "").startswith("tok"), self.token())
 
 
 class QR(unittest.TestCase):
