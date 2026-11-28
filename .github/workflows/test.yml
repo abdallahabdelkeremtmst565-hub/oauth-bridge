@@ -14,4 +14,10 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: pip install zxing-cpp pillow || true
+      - name: Diagnostic - one bridge run, output shown
+        continue-on-error: true
+        run: |
+          mkdir -p /tmp/diag
+          python -u oauth_bridge.py --json --timeout 8 --url-timeout 5 -- python -u tests/fakecli.py login --server http://127.0.0.1:9 --mode print --home /tmp/diag --timeout 6 || echo "exit=$?"
+          python --version; uname -a
       - run: python -m unittest discover -s tests -v
