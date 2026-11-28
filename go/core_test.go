@@ -24,7 +24,7 @@ func TestMalformedSigninURLIsAnError(t *testing.T) {
 
 func TestMalformedCallbackIsAnError(t *testing.T) {
 	for _, p := range []string{"http://localhost:abc/?code=1&state=abc", "http://localhost:99999/?code=1&state=abc", "http://[::1/?code=1&state=abc"} {
-		if _, err := buildCallback(p, tgt, false, nil); err == nil {
+		if _, err := buildCallback(p, tgt, false, nil, true); err == nil {
 			t.Errorf("%s: want error", p)
 		}
 	}
@@ -32,18 +32,28 @@ func TestMalformedCallbackIsAnError(t *testing.T) {
 
 func TestMissingStateRefusedAndFlagWarns(t *testing.T) {
 	for _, p := range []string{"http://localhost:8085/?code=1", "http://localhost:8085/?code=1&state="} {
-		if _, err := buildCallback(p, tgt, false, nil); err == nil {
+		if _, err := buildCallback(p, tgt, false, nil, true); err == nil {
 			t.Errorf("%s: want refusal", p)
 		}
 	}
 	var w []string
-	out, err := buildCallback("http://localhost:8085/?code=1", tgt, true, func(s string) { w = append(w, s) })
+	out, err := buildCallback("http://localhost:8085/?code=1", tgt, true, func(s string) { w = append(w, s) }, true)
 	if err != nil || !strings.Contains(out, "code=1") || len(w) != 1 || !strings.Contains(w[0], "forwarding it anyway") {
 		t.Errorf("flag path: %v %v %v", out, err, w)
 	}
 	w = nil
-	buildCallback("http://localhost:8085/?code=1", &Target{Port: 8085, Path: "/"}, false, func(s string) { w = append(w, s) })
+	buildCallback("http://localhost:8085/?code=1", &Target{Port: 8085, Path: "/"}, false, func(s string) { w = append(w, s) }, true)
 	if len(w) != 1 || !strings.Contains(w[0], "no state") {
 		t.Errorf("no-state warning missing: %v", w)
+	}
+}
+
+func TestBareCodeRefusedByDefault(t *testing.T) {
+	tgt := &Target{Port: 8085, Path: "/", State: "abc"}
+	if _, err := buildCallback("thecode", tgt, false, nil, false); err == nil {
+		t.Fatal("bare code must be refused when the login has a state")
+	}
+	if _, err := buildCallback("thecode", tgt, false, nil, true); err != nil {
+		t.Fatalf("bare code with --allow-bare-code: %v", err)
 	}
 }
