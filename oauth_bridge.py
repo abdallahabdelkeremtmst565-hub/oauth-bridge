@@ -31,7 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 URL_RE = re.compile(r"https?://[^\s\"'<>\\)\]]+")
@@ -174,6 +174,183 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+# ---- tiny QR code encoder (byte mode, error correction L, versions 1-10) ------
+_QR_EC = {1: (7, [(1, 19)]), 2: (10, [(1, 34)]), 3: (15, [(1, 55)]), 4: (20, [(1, 80)]),
+          5: (26, [(1, 108)]), 6: (18, [(2, 68)]), 7: (20, [(2, 78)]), 8: (24, [(2, 97)]),
+          9: (30, [(2, 116)]), 10: (18, [(2, 68), (2, 69)])}
+_QR_ALIGN = {1: [], 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34],
+             7: [6, 22, 38], 8: [6, 24, 42], 9: [6, 26, 46], 10: [6, 28, 50]}
+
+
+def _gf_tables():
+    exp, log, x = [0] * 512, [0] * 256, 1
+    for i in range(255):
+        exp[i], log[x] = x, i
+        x <<= 1
+        if x & 0x100:
+            x ^= 0x11D
+    for i in range(255, 512):
+        exp[i] = exp[i - 255]
+    return exp, log
+
+
+_EXP, _LOG = _gf_tables()
+
+
+def _rs_ec(data, n):
+    gen = [1]
+    for i in range(n):
+        nxt = [0] * (len(gen) + 1)
+        for j, g in enumerate(gen):
+            nxt[j] ^= g
+            if g:
+                nxt[j + 1] ^= _EXP[_LOG[g] + i]
+        gen = nxt
+    rem = [0] * n
+    for b in data:
+        f = b ^ rem[0]
+        rem = rem[1:] + [0]
+        if f:
+            for j in range(n):
+                if gen[j + 1]:
+                    rem[j] ^= _EXP[_LOG[gen[j + 1]] + _LOG[f]]
+    return rem
+
+
+def qr_matrix(text):
+    """Return a QR code for `text` as a list of rows of booleans (True = dark)."""
+    data = text.encode("utf-8")
+    for ver in range(1, 11):
+        ec, groups = _QR_EC[ver]
+        cap = sum(c * d for c, d in groups)
+        need = 4 + (8 if ver < 10 else 16) + 8 * len(data)
+        if need <= cap * 8:
+            break
+    else:
+        raise ValueError("text too long for the built-in QR code")
+    bits = [0, 1, 0, 0]
+    ln = len(data)
+    bits += [(ln >> i) & 1 for i in range((7 if ver < 10 else 15), -1, -1)]
+    for b in data:
+        bits += [(b >> i) & 1 for i in range(7, -1, -1)]
+    bits += [0] * min(4, cap * 8 - len(bits))
+    bits += [0] * (-len(bits) % 8)
+    cw = [int("".join(map(str, bits[i:i + 8])), 2) for i in range(0, len(bits), 8)]
+    pad = [0xEC, 0x11]
+    while len(cw) < cap:
+        cw.append(pad[(len(cw) - len(bits) // 8) % 2])
+    blocks, pos = [], 0
+    for count, dlen in groups:
+        for _ in range(count):
+            blocks.append(cw[pos:pos + dlen])
+            pos += dlen
+    eccs = [_rs_ec(b, ec) for b in blocks]
+    final = []
+    for i in range(max(len(b) for b in blocks)):
+        for b in blocks:
+            if i < len(b):
+                final.append(b[i])
+    for i in range(ec):
+        for e in eccs:
+            final.append(e[i])
+    out = []
+    for b in final:
+        out += [(b >> i) & 1 for i in range(7, -1, -1)]
+    size = 17 + 4 * ver
+    m = [[0] * size for _ in range(size)]
+    fn = [[False] * size for _ in range(size)]
+
+    def put(x, y, v, f=True):
+        m[y][x] = 1 if v else 0
+        if f:
+            fn[y][x] = True
+
+    def finder(cx, cy):
+        for dy in range(-4, 5):
+            for dx in range(-4, 5):
+                x, y = cx + dx, cy + dy
+                if 0 <= x < size and 0 <= y < size:
+                    d = max(abs(dx), abs(dy))
+                    put(x, y, d not in (2, 4))
+
+    finder(3, 3); finder(size - 4, 3); finder(3, size - 4)
+    for i in range(size):
+        if not fn[i][6]:
+            put(6, i, i % 2 == 0)
+        if not fn[6][i]:
+            put(i, 6, i % 2 == 0)
+    al = _QR_ALIGN[ver]
+    for cy in al:
+        for cx in al:
+            if (cx == 6 and cy == 6) or (cx == 6 and cy == al[-1]) or (cx == al[-1] and cy == 6):
+                continue
+            for dy in range(-2, 3):
+                for dx in range(-2, 3):
+                    put(cx + dx, cy + dy, max(abs(dx), abs(dy)) != 1)
+    mask = 0
+    fmt = (1 << 3) | mask  # error correction L = 01
+    rem = fmt
+    for _ in range(10):
+        rem = (rem << 1) ^ ((rem >> 9) * 0x537)
+    fbits = ((fmt << 10) | rem) ^ 0x5412
+    for i in range(6):
+        put(8, i, (fbits >> i) & 1)
+    put(8, 7, (fbits >> 6) & 1); put(8, 8, (fbits >> 7) & 1); put(7, 8, (fbits >> 8) & 1)
+    for i in range(9, 15):
+        put(14 - i, 8, (fbits >> i) & 1)
+    for i in range(8):
+        put(size - 1 - i, 8, (fbits >> i) & 1)
+    for i in range(8, 15):
+        put(8, size - 15 + i, (fbits >> i) & 1)
+    put(8, size - 8, 1)
+    if ver >= 7:
+        rem = ver
+        for _ in range(12):
+            rem = (rem << 1) ^ ((rem >> 11) * 0x1F25)
+        vbits = (ver << 12) | rem
+        for i in range(18):
+            a, b = size - 11 + i % 3, i // 3
+            put(a, b, (vbits >> i) & 1); put(b, a, (vbits >> i) & 1)
+    i, right = 0, size - 1
+    while right >= 1:
+        if right == 6:
+            right = 5
+        for vert in range(size):
+            for j in range(2):
+                x = right - j
+                y = size - 1 - vert if ((right + 1) & 2) == 0 else vert
+                if not fn[y][x] and i < len(out):
+                    m[y][x] = out[i]
+                    i += 1
+        right -= 2
+    for y in range(size):
+        for x in range(size):
+            if not fn[y][x] and (x + y) % 2 == 0:
+                m[y][x] ^= 1
+    return [[bool(v) for v in row] for row in m]
+
+
+def qr_ansi(text, quiet=2):
+    """Render a QR code for the terminal using half blocks on a white background,
+    so it scans on dark and light themes alike."""
+    m = qr_matrix(text)
+    n = len(m) + 2 * quiet
+    grid = [[False] * n for _ in range(n)]
+    for y, row in enumerate(m):
+        for x, v in enumerate(row):
+            grid[y + quiet][x + quiet] = v
+    if n % 2:
+        grid.append([False] * n)
+    lines = []
+    for y in range(0, len(grid), 2):
+        s = ""
+        for x in range(n):
+            t, b = grid[y][x], grid[y + 1][x]
+            s += " " if not t and not b else "\u2580" if t and not b else "\u2584" if b and not t else "\u2588"
+        lines.append("\x1b[30;47m" + s + "\x1b[0m")
+    return "\n".join(lines)
+
+
 IS_WIN = os.name == "nt"
 
 
@@ -195,6 +372,103 @@ def make_shims(dirpath, spool):
             f.write(script)
         os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return os.path.join(dirpath, "xdg-open")
+
+
+def lan_ip_if_open(host):
+    """Address to print in the web link: loopback stays loopback; 0.0.0.0 shows the LAN address."""
+    if host not in ("0.0.0.0", "::", ""):
+        return host
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return "127.0.0.1"
+
+
+def catch(argv):
+    """Run on the machine with the browser: listen on the callback port, forward what arrives."""
+    p = argparse.ArgumentParser(prog="oauth-bridge catch",
+                                description="Catch the localhost redirect on this machine and carry it to the bridge.")
+    p.add_argument("bridge_url", help="the link printed by `oauth-bridge --web ...`")
+    p.add_argument("--timeout", type=int, default=600, help="stop after N seconds (default 600)")
+    p.add_argument("--listen-port", type=int, help="listen here instead of the tool's port (testing; the browser must then be sent here)")
+    a = p.parse_args(argv)
+    base = a.bridge_url.rstrip("/")
+    try:
+        info = json.load(urllib.request.urlopen(base + "/info", timeout=10))
+    except urllib.error.HTTPError as e:
+        print(f"oauth-bridge catch: the bridge answered {e.code} {e.reason}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as e:
+        print(f"oauth-bridge catch: cannot reach the bridge: {e}", file=sys.stderr)
+        return 2
+    port = info.get("port")
+    if not port:
+        print("oauth-bridge catch: the tool has no localhost sign-in yet (or it does not need one)", file=sys.stderr)
+        return 2
+    result = {}
+    lport = a.listen_port or port
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *x):
+            pass
+
+        def do_GET(self):
+            if self.path.startswith("/favicon"):
+                return self.send_error(404)
+            full = f"http://localhost:{port}{self.path}"
+            try:
+                req = urllib.request.Request(base + "/cb", data=full.encode(), method="POST")
+                resp = json.load(urllib.request.urlopen(req, timeout=60))
+                ok, msg = True, resp.get("message", "")
+            except urllib.error.HTTPError as e:
+                try:
+                    msg = json.load(e).get("message", str(e))
+                except ValueError:
+                    msg = str(e)
+                ok = False
+            except OSError as e:
+                ok, msg = False, str(e)
+            result["ok"] = ok
+            body = ("<h2>Signed in. You can close this tab.</h2>" if ok else "<h2>Could not finish the login</h2><p>%s</p>" % html.escape(msg)).encode()
+            self.send_response(200 if ok else 502)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            print("oauth-bridge catch: " + ("delivered " + msg if ok else "failed: " + msg), file=sys.stderr)
+
+    servers = []
+    for host, cls in (("127.0.0.1", http.server.ThreadingHTTPServer), ("::1", http.server.ThreadingHTTPServer)):
+        try:
+            if host == "::1":
+                class V6(cls):
+                    address_family = socket.AF_INET6
+                srv = V6((host, lport), H)
+            else:
+                srv = cls((host, lport), H)
+            servers.append(srv)
+        except OSError as e:
+            if host == "127.0.0.1":
+                print(f"oauth-bridge catch: port {lport} on this machine is busy ({e}). Close what uses it, or paste the address instead.", file=sys.stderr)
+                return 3
+    for srv in servers:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    print(f"oauth-bridge catch: listening on localhost:{lport}. Open the sign-in link here and approve:", file=sys.stderr)
+    if info.get("signin_url"):
+        print("  " + info["signin_url"], file=sys.stderr)
+    end = time.time() + a.timeout
+    while time.time() < end and not result.get("ok"):
+        time.sleep(0.2)
+    for srv in servers:
+        srv.shutdown()
+    if not result.get("ok"):
+        print("oauth-bridge catch: nothing was delivered", file=sys.stderr)
+        return 1
+    return 0
 
 
 PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
@@ -221,6 +495,9 @@ class Bridge:
         self.proc = None
         self.web_token = secrets.token_urlsafe(9)
         self.web_msg = ""
+        self.web_closed = False
+        self.bad_attempts = 0
+        self.expires = time.time() + args.link_ttl if args.link_ttl else 0
 
     # ---- output helpers -------------------------------------------------
     def emit(self, event, **data):
@@ -324,7 +601,18 @@ class Bridge:
 
     # ---- callback sources -----------------------------------------------
     def web_url(self):
-        return f"http://127.0.0.1:{self.web_port}/{self.web_token}"
+        host = self.args.public_host or lan_ip_if_open(self.args.web_host)
+        return f"http://{host}:{self.web_port}/{self.web_token}"
+
+    def web_state(self):
+        """None if the link is usable, else (http status, reason)."""
+        if self.web_closed:
+            return 410, "this link was already used"
+        if self.expires and time.time() > self.expires:
+            return 410, "this link has expired"
+        if self.args.max_attempts and self.bad_attempts >= self.args.max_attempts:
+            return 429, "too many failed attempts, link disabled"
+        return None
 
     def start_web(self):
         bridge = self
@@ -348,17 +636,57 @@ class Bridge:
                 self.end_headers()
                 self.wfile.write(data)
 
+            def _gate(self):
+                path = self.path.split("?")[0].rstrip("/")
+                base = "/" + bridge.web_token
+                if path != base and path not in (base + "/info", base + "/cb"):
+                    self.send_error(404)
+                    return None
+                bad = bridge.web_state()
+                if bad:
+                    self.send_error(*bad)
+                    return None
+                return path[len(base):]
+
             def do_GET(self):
-                if self.path.rstrip("/") != "/" + bridge.web_token:
-                    return self.send_error(404)
-                self._page()
+                sub = self._gate()
+                if sub is None:
+                    return
+                if sub == "/info":
+                    t = bridge.signin
+                    data = json.dumps({"port": t["port"] if t else None, "signin_url": bridge.signin_url}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(data)
+                elif sub == "":
+                    self._page()
+                else:
+                    self.send_error(405)
 
             def do_POST(self):
-                if self.path.rstrip("/") != "/" + bridge.web_token:
-                    return self.send_error(404)
+                sub = self._gate()
+                if sub is None:
+                    return
                 n = int(self.headers.get("Content-Length", 0))
-                form = urllib.parse.parse_qs(self.rfile.read(min(n, 65536)).decode("utf-8", "replace"))
-                ok, msg = bridge.deliver((form.get("cb") or [""])[0])
+                raw = self.rfile.read(min(n, 65536)).decode("utf-8", "replace")
+                pasted = raw if sub == "/cb" and not raw.startswith("cb=") else (urllib.parse.parse_qs(raw).get("cb") or [""])[0]
+                ok, msg = bridge.deliver(pasted)
+                if ok:
+                    if not bridge.args.reusable_link:
+                        bridge.web_closed = True
+                else:
+                    bridge.bad_attempts += 1
+                if sub == "/cb":
+                    data = json.dumps({"ok": ok, "message": msg}).encode()
+                    self.send_response(200 if ok else 400)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 bridge.web_msg = '<p class=%s>%s</p>' % ("ok" if ok else "err", html.escape(msg))
                 self._page()
 
@@ -367,7 +695,17 @@ class Bridge:
         self.web_port = self.web_srv.server_address[1]
         threading.Thread(target=self.web_srv.serve_forever, daemon=True).start()
         self.emit("web", url=self.web_url())
-        self.say(f"oauth-bridge: callback page at {self.web_url()} (in Codespaces/Gitpod, open the forwarded port)")
+        self.say(f"oauth-bridge: callback page at {self.web_url()}")
+        if self.args.link_ttl:
+            self.say(f"(one-time link, expires in {self.args.link_ttl // 60} min; gives up after {self.args.max_attempts} bad pastes)")
+        if self.args.qr:
+            try:
+                self.say(qr_ansi(self.web_url()))
+            except ValueError as e:
+                self.say(f"oauth-bridge: no QR code: {e}")
+        if self.args.web_host not in ("127.0.0.1", "localhost", "::1"):
+            self.say("oauth-bridge: the page is reachable from your network; only share the link with yourself.")
+        self.say("On your laptop, finish automatically with:  oauth-bridge catch " + self.web_url())
 
     def read_callbacks(self, proc, stop):
         """Yield pasted callbacks from --callback-url, --callback-file or stdin."""
@@ -500,6 +838,9 @@ class Bridge:
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "catch":
+        return catch(argv[1:])
     p = argparse.ArgumentParser(
         prog="oauth-bridge",
         description="Finish a localhost OAuth login on a machine without a browser.",
@@ -509,7 +850,12 @@ def main(argv=None):
     p.add_argument("--callback-file", help="watch this file; write the callback URL into it")
     p.add_argument("--web", nargs="?", type=int, const=0, default=None, metavar="PORT",
                    help="serve a small page with the sign-in link and a paste box (random port by default)")
-    p.add_argument("--web-host", default="127.0.0.1", help="address for --web (default 127.0.0.1)")
+    p.add_argument("--web-host", default="127.0.0.1", help="address for --web (default 127.0.0.1; use 0.0.0.0 to reach it from a phone on your network)")
+    p.add_argument("--public-host", help="host name or address to print in the --web link (default: the bind address)")
+    p.add_argument("--qr", action="store_true", help="print a QR code of the --web link")
+    p.add_argument("--link-ttl", type=int, default=900, help="seconds the --web link works (default 900, 0 = no limit)")
+    p.add_argument("--max-attempts", type=int, default=5, help="disable the --web link after N bad pastes (default 5, 0 = no limit)")
+    p.add_argument("--reusable-link", action="store_true", help="keep the --web link open after a successful delivery")
     p.add_argument("--json", action="store_true", help="print JSON events to stdout instead of prompts")
     p.add_argument("--pty", action="store_true", help="run the command on a pseudo-terminal (colours, prompts, tools that need a TTY)")
     p.add_argument("--timeout", type=int, default=0, help="kill the command after N seconds (default: no limit)")
