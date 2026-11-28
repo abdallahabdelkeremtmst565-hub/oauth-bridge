@@ -1,0 +1,23 @@
+$ oauth-bridge -- fakecli login        # headless box, no browser, tool listens on a random localhost port
+
+Waiting for login callback on port 45205 ...
+
+oauth-bridge: open this URL in any browser, sign in and approve:
+
+  http://127.0.0.1:34643/authorize?client_id=fakecli&response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A45205%2Fcallback&state=W2QMx4DbXRJLCShv&code_challenge=uz7FasgULGE8pJl1MvdjY_fd1-CtbkekpkIQo0s-cUc&code_challenge_method=S256
+
+[on another machine] open the URL, sign in, copy the address of the page that fails to load:
+  http://localhost:45205/callback?code=AGZQdLKZnhNEI4QD9IMYzw&state=W2QMx4DbXRJLCShv
+
+[paste it into the bridge]
+
+
+The browser will end on http://localhost:45205/... and say it can't connect.
+That is expected. Copy the full address of that page and paste it here.
+(Agents: write it to /tmp/tmpdm6ucvzp/cb)
+
+oauth-bridge: callback delivered (HTTP 200). Waiting for the tool to finish...
+Logged in
+
+exit code: 0
+token saved by the tool: yes
