@@ -98,7 +98,7 @@ def looks_like_signin(url):
     return any(k in qs for k in ("client_id", "response_type", "redirect_uri"))
 
 
-def build_callback(pasted, target, allow_state_mismatch=False, warn=None):
+def build_callback(pasted, target, allow_state_mismatch=False, warn=None, allow_bare_code=True):
     """Turn what the user pasted into the exact loopback URL to replay.
 
     Accepts a full callback URL, a path+query, a query string, or a bare code.
@@ -142,10 +142,14 @@ def build_callback(pasted, target, allow_state_mismatch=False, warn=None):
     elif "=" in pasted:
         path, query = target["path"], pasted.lstrip("?")
     else:
-        # bare authorization code: the bridge adds the expected state itself, so state is NOT checked
+        # bare authorization code: the bridge would add the expected state itself, so state is NOT checked
+        if target.get("state") and not allow_bare_code and not allow_state_mismatch:
+            raise BridgeError(
+                "a bare code cannot be checked against this login's state. Paste the full address of the "
+                "failed page (http://localhost:PORT/...?code=...&state=...), or pass --allow-bare-code to accept the code without the check"
+            )
         if warn and target.get("state"):
-            warn("WARNING: you pasted a bare code, so the state check cannot run (the bridge supplies the state itself). "
-                 "Paste the full address of the failed page to get the check.")
+            warn("WARNING: you pasted a bare code, so the state check cannot run (the bridge supplies the state itself).")
         path = target["path"]
         q = {"code": pasted}
         if target.get("state"):
@@ -664,7 +668,7 @@ class Bridge:
         if not target:
             return False, "no sign-in URL has been seen yet"
         try:
-            url = build_callback(pasted, target, self.args.allow_state_mismatch, warn=self.warn)
+            url = build_callback(pasted, target, self.args.allow_state_mismatch, warn=self.warn, allow_bare_code=self.args.allow_bare_code)
             status = replay(url, wait=self.args.listener_wait)
         except BridgeError as e:
             self.emit("error", message=str(e))
@@ -1037,6 +1041,7 @@ def main(argv=None):
     p.add_argument("--url-timeout", type=int, default=60, help="seconds to wait for a sign-in URL (default 60)")
     p.add_argument("--callback-timeout", type=int, default=0, help="warn if no callback arrives within N seconds")
     p.add_argument("--listener-wait", type=float, default=20.0, help="seconds to keep retrying the tool's listener (default 20)")
+    p.add_argument("--allow-bare-code", action="store_true", help="accept a pasted bare code without the OAuth state check (by default the full callback address is required)")
     p.add_argument("--allow-state-mismatch", action="store_true", help="skip the OAuth state check. UNSAFE: forged or stale callbacks get forwarded (a warning is printed)")
     p.add_argument("--stdin-code", action="store_true", help="send pasted text that is not a localhost URL (for example a code shown by the sign-in page) to the tool's own prompt")
     p.add_argument("--child-stdin", action="store_true", help="pass our stdin to the command")
