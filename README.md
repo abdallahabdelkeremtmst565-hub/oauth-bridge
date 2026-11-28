@@ -1,8 +1,8 @@
 # oauth-bridge
 
 > **Pre-release (0.3.x, not tagged).** Still going through the test gate.
-> Verified on Linux (Python 3.10): 35 unit and end-to-end tests, a 17-check stress and abuse script, and real logins against a real OIDC server (Dex 2.46) with two real CLIs: `oauth2c` and `kubelogin` (kubectl oidc-login). A wrong `state` is refused, and two logins fighting for one callback port fail cleanly. The experimental Go port (`go/`) passes the same suite except `--pty` and `--stdin-code`, which it does not have yet.
-> **Not verified yet:** Windows (the code has `.cmd` shims but has never been run), macOS beyond CI, gh/glab/firebase/aws/az/rclone, Claude Code with a real account (the sign-up was refused for a throwaway email), and long soaks beyond a few minutes. Treat anything the list below does not tie to a test as intended behaviour.
+> Verified on Linux (Python 3.10): 37 unit and end-to-end tests, a 17-check stress and abuse script, and real logins against a real OIDC server (Dex 2.46) with two real CLIs: `oauth2c` and `kubelogin` (kubectl oidc-login). A wrong `state` is refused, and two logins fighting for one callback port fail cleanly. The experimental Go port (`go/`) passes the same suite except `--pty` and `--stdin-code`, which it does not have yet.
+> **Known failure:** the GitHub Actions macOS jobs currently fail (23 of 35 tests timed out waiting for the sign-in URL when last run). Cause not found yet; Linux CI passes. **Not verified yet:** Windows (the code has `.cmd` shims but has never been run), macOS beyond CI, gh/glab/firebase/aws/az/rclone, Claude Code with a real account (the sign-up was refused for a throwaway email), and long soaks beyond a few minutes. Treat anything the list below does not tie to a test as intended behaviour.
 
 Log in to a CLI on a machine that has no browser, without port forwarding and without editing the CLI.
 
@@ -182,13 +182,13 @@ Where Handback is better: it has a native phone app with a history, a queue, and
 
 - It only ever sends to `127.0.0.1` on the port the tool announced. A pasted URL pointing at another host or port is refused, so a pasted link can't make it contact a third party.
 - It checks the OAuth `state` against the one in the sign-in URL and refuses a mismatch.
-- Sockets have timeouts and concurrency is capped (64), so slow or half-open clients get a 503 and do not take it down. Temp files live in a private directory.
+- Sockets have timeouts and concurrency is capped (64), so slow or half-open clients get a 503 and do not take it down. Temp files live in a private directory (mode 0700, tested), removed on exit, SIGINT, SIGTERM and SIGHUP (tested). The authorization code is never printed (tested); a kill -9 can still leave the temp directory behind.
 - It never reads, stores, or logs tokens. The tool does the token exchange itself, as it always did.
 - The sign-in URL and callback pass through your terminal. Treat the callback URL like a password until it is used: the code is single use and short lived.
 
 ## Tested
 
-`python -m unittest discover -s tests` runs 35 tests, including real end-to-end logins (OAuth 2.0 authorization code with PKCE) against a local test server and a stand-in CLI. They cover tools that call `xdg-open`, tools that use Python's `webbrowser`, tools that only print the URL, stdin paste, file hand-off, bare-code paste, a wrong `state`, a foreign host, a wrong port, device-code passthrough, exit codes, the `--web` page (including a wrong secret path and a bad paste), `--pty`, noisy pastes, the timeout warnings, `catch` finishing a real login by itself, one-time and expiring and locked links, and QR codes decoded by an independent reader. See `docs/demo.txt` for a recorded run.
+`python -m unittest discover -s tests` runs 37 tests, including real end-to-end logins (OAuth 2.0 authorization code with PKCE) against a local test server and a stand-in CLI. They cover tools that call `xdg-open`, tools that use Python's `webbrowser`, tools that only print the URL, stdin paste, file hand-off, bare-code paste, a wrong `state`, a foreign host, a wrong port, device-code passthrough, exit codes, the `--web` page (including a wrong secret path and a bad paste), `--pty`, noisy pastes, the timeout warnings, `catch` finishing a real login by itself, one-time and expiring and locked links, and QR codes decoded by an independent reader. See `docs/demo.txt` for a recorded run.
 
 Real-server checks (not in the unit suite, they need Dex and the CLIs installed): `oauth2c` against Dex finished a full login with the callback carried by the bridge; `kubelogin` did too. `kubelogin` opens a page on its own localhost listener that redirects to the real sign-in page, so the bridge follows that one loopback hop to find the link. A tampered `state` was refused in every case.
 
