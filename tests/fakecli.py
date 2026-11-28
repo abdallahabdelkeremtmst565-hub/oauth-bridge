@@ -19,6 +19,7 @@ ap.add_argument("--fixed-port", type=int, default=0)      # lets a test precompu
 ap.add_argument("--fixed-state", default="")
 ap.add_argument("--fixed-verifier", default="")
 ap.add_argument("--print-redirect", action="store_true")  # like oauth2c: echo our own callback address
+ap.add_argument("--respond-status", type=int, default=200)  # answer the callback with this status and ignore it
 ap.add_argument("--linger", type=float, default=0)        # keep running after the login, like a slow tool
 a = ap.parse_args()
 
@@ -41,6 +42,8 @@ class H(BaseHTTPRequestHandler):
         if u.path != a.path:
             self.send_response(404); self.end_headers(); return
         q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+        if a.respond_status >= 400:
+            self.send_response(a.respond_status); self.end_headers(); self.wfile.write(b"refused"); return
         if "code" not in q and "error" not in q:
             got["bad"] = 1   # a code-less hit on the callback: this tool would abort the login
         got.update(q)
