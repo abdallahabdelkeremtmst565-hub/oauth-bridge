@@ -22,6 +22,7 @@ import re
 import secrets
 import socket
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -842,6 +843,18 @@ class Bridge:
             shutil.rmtree(tmp, ignore_errors=True)
             return 126
         self.proc = proc
+
+        def bail(signum, _frame):
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+            shutil.rmtree(tmp, ignore_errors=True)
+            os._exit(128 + signum)
+        if threading.current_thread() is threading.main_thread():
+            for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+                if hasattr(signal, name):
+                    signal.signal(getattr(signal, name), bail)
         if a.web is not None:
             self.start_web()
         threading.Thread(target=self.pump, args=(reader, sys.stderr if a.json else sys.stdout), daemon=True).start()
