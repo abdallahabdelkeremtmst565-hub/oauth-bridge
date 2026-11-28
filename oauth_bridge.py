@@ -192,7 +192,7 @@ def replay(url, wait=20.0):
                 opener = urllib.request.build_opener(_NoRedirect)
                 with opener.open(req, timeout=15) as resp:
                     return resp.status
-            except urllib.error.HTTPError as e:  # 3xx/4xx still means it was delivered
+            except urllib.error.HTTPError as e:  # the tool answered; the caller decides what the code means
                 return e.code
             except (urllib.error.URLError, ConnectionError, OSError) as e:
                 last = e
@@ -469,7 +469,7 @@ def catch(argv):
             except OSError as e:
                 ok, msg = False, str(e)
             result["ok"] = ok
-            body = ("<h2>Signed in. You can close this tab.</h2>" if ok else "<h2>Could not finish the login</h2><p>%s</p>" % html.escape(msg)).encode()
+            body = ("<h2>Callback sent to the tool.</h2><p>%s</p><p>Check the tool's own output to confirm the login finished.</p>" % html.escape(msg) if ok else "<h2>Could not finish the login</h2><p>%s</p>" % html.escape(msg)).encode()
             self.send_response(200 if ok else 502)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -666,10 +666,18 @@ class Bridge:
             self.emit("error", message=str(e))
             self.say(f"oauth-bridge: {e}")
             return False, str(e)
+        if status >= 400:
+            # the request arrived, but the tool refused it: not a delivery, the link stays usable
+            msg = (f"the tool's listener answered HTTP {status}, so it did not accept this callback "
+                   "(expired or reused code, wrong path, or a tool error). Check the tool's own output")
+            self.emit("callback_rejected", status=status, message=msg)
+            self.say(f"oauth-bridge: {msg}")
+            return False, msg
         self.delivered = True
         self.emit("callback_delivered", status=status)
-        self.say(f"oauth-bridge: callback delivered (HTTP {status}). Waiting for the tool to finish...")
-        return True, f"delivered (HTTP {status})"
+        self.say(f"oauth-bridge: callback sent and accepted by the tool (HTTP {status}). That only means the request arrived; "
+                 "the login is done when the tool says so. Waiting for the tool to finish...")
+        return True, f"callback accepted by the tool (HTTP {status}); the login is finished only when the tool reports it"
 
     # ---- child output ---------------------------------------------------
     def pump(self, read, sink):
