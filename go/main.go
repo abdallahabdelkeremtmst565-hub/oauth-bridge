@@ -201,12 +201,19 @@ func (b *Bridge) deliver(pasted string) (bool, string) {
 		b.say("oauth-bridge: " + err.Error())
 		return false, err.Error()
 	}
+	if status >= 400 {
+		// the request arrived, but the tool refused it: not a delivery, the link stays usable
+		msg := fmt.Sprintf("the tool's listener answered HTTP %d, so it did not accept this callback (expired or reused code, wrong path, or a tool error). Check the tool's own output", status)
+		b.emit("callback_rejected", map[string]any{"status": status, "message": msg})
+		b.say("oauth-bridge: " + msg)
+		return false, msg
+	}
 	b.mu.Lock()
 	b.delivered = true
 	b.mu.Unlock()
 	b.emit("callback_delivered", map[string]any{"status": status})
-	b.say(fmt.Sprintf("oauth-bridge: callback delivered (HTTP %d). Waiting for the tool to finish...", status))
-	return true, fmt.Sprintf("delivered (HTTP %d)", status)
+	b.say(fmt.Sprintf("oauth-bridge: callback sent and accepted by the tool (HTTP %d). That only means the request arrived; the login is done when the tool says so. Waiting for the tool to finish...", status))
+	return true, fmt.Sprintf("callback accepted by the tool (HTTP %d); the login is finished only when the tool reports it", status)
 }
 
 func (b *Bridge) pump(r io.Reader, sink io.Writer) {
