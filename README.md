@@ -2,7 +2,7 @@
 
 > **Pre-release (0.3.x, not tagged).** Still going through the test gate.
 > Verified on Linux (Python 3.10): 50 unit and end-to-end tests, a 17-check stress and abuse script, and real logins against a real OIDC server (Dex 2.46) with two real CLIs: `oauth2c` and `kubelogin` (kubectl oidc-login). A wrong `state` is refused, and two logins fighting for one callback port fail cleanly. The experimental Go port (`go/`) passes the same suite (50, 2 skipped: `--pty` and `--stdin-code`, which it does not have yet) plus its own Go tests. Go has not run on macOS CI.
-> CI: the workflow now also runs Go (Ubuntu, macOS) and an experimental Windows job; results for these are listed below once they have run. Ubuntu and macOS Python (3.10, 3.12, 3.13) passed on the previous commit. macOS had failed before because Python's HTTP server stalled on a reverse-DNS lookup when binding; that is fixed. **Not verified yet:** Windows (the code has `.cmd` shims but has never been run), macOS by hand (CI only), gh/glab/firebase/aws/az/rclone, Claude Code with a real account (the sign-up was refused for a throwaway email), and long soaks beyond a few minutes. Treat anything the list below does not tie to a test as intended behaviour.
+> CI (measured on the latest run, not assumed): Python on Ubuntu and macOS (3.10, 3.12, 3.13) passes. Go on Ubuntu passes. **Go on macOS failed** with a toolchain error from the Go 1.22 test binary on the macOS runner (`missing LC_UUID load command`, before any of this project's code ran); the workflow now uses the current stable Go and the result is listed in the table below once it has run. **Windows fails**: the Go build and unit tests pass there, but the Python end-to-end suite fails (the tests assume POSIX tools, signals and file modes; for example `xdg-open` and mode 0700). Windows is not supported. macOS had failed earlier because Python's HTTP server stalled on a reverse-DNS lookup when binding; that is fixed. **Not verified yet:** macOS by hand (CI only), gh/glab/firebase/aws/az/rclone, Claude Code with a real account, and long soaks beyond a few minutes. A live `gh auth login --web` run completed with the bridge as a wrapper, but the device flow needs no callback, so the bridge only passed the text through and did not help with it. Treat anything the list below does not tie to a test as intended behaviour.
 
 Log in to a CLI on a machine that has no browser, without port forwarding and without editing the CLI.
 
@@ -229,7 +229,7 @@ I read each project's README. Where I could not find a project, I say so instead
 | Moves the OAuth callback for you | Yes, by paste, `--web` page, or `catch` | Its docs describe OAuth and browser tunnelling; setup is a key pair, a trusted-keys file and an SSH forward |
 | Setup | None on the browser machine for the paste flow | Key pair on the client, trusted key on the server, SSH forwarding |
 | Auth between machines | One-time random link (plain HTTP unless you tunnel it, see above) | Every request is signed with a private key |
-| Windows | Untested | Documented, with a tray app |
+| Windows | Not supported (CI run fails) | Documented, with a tray app |
 | Where oauth-bridge is weaker | You copy and paste a URL; gclpr, once set up, is smoother and its transport is authenticated by keys | |
 
 "remdev" and "Remote Loopback Auth Relay" (named in a review): I searched and could not identify a project under those names, so they are not compared. Send the links and I will add them.
@@ -242,10 +242,10 @@ The bridge replays the callback to the tool's listener. A 2xx or 3xx answer mean
 
 | Feature | Linux | macOS | Windows | Real provider |
 |---|---|---|---|---|
-| Catch sign-in link, paste, replay callback (Python) | tested | CI only (Python suite) | **untested** | Dex via `oauth2c` and `kubelogin` only |
-| Same in Go binary | tested | **untested** | **untested** | Dex via `oauth2c` and `kubelogin` only |
-| `--web` one-time link, `catch`, QR | tested | CI only (Python) | **untested** | none |
-| `--pty`, `--stdin-code` | tested (Python) | CI only | **untested** | none |
+| Catch sign-in link, paste, replay callback (Python) | tested | CI only (Python suite) | fails in CI | Dex via `oauth2c` and `kubelogin` only |
+| Same in Go binary | tested | fails in CI | **untested** | Dex via `oauth2c` and `kubelogin` only |
+| `--web` one-time link, `catch`, QR | tested | CI only (Python) | fails in CI | none |
+| `--pty`, `--stdin-code` | tested (Python) | CI only | fails in CI | none |
 | Device-flow tools (`gh auth login --web`) | not handled as a sign-in link | - | - | none |
 
 No real third-party provider (Google, GitHub, Microsoft, and so on) has been tested. The tests run against a local test server and a local Dex instance. Do not read this as support for those providers until they are listed above.
@@ -261,7 +261,7 @@ By default the bridge forwards a callback only if its `state` equals the one in 
 - It is a paste, not an automatic tunnel. That is the trade for working anywhere.
 - The bridge never probes a tool's own callback address (a code-less hit makes oauth2c abort; found and fixed in review, tested).
 - Single-use web links are checked, delivered and closed under one lock, so two simultaneous requests cannot both consume it (tested with 8 at once).
-- Windows has `.cmd` launcher shims in the code but is untested. `--pty` is Unix only.
+- Windows: not supported. The Go build and unit tests pass on a Windows CI runner, but the end-to-end suite fails there (it assumes POSIX tools, signals and file modes). `--pty` is Unix only.
 
 ## License
 
