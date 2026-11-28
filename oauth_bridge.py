@@ -47,6 +47,7 @@ class FastServer(http.server.ThreadingHTTPServer):
         self.server_name, self.server_port = host, port
 
 
+CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 URL_RE = re.compile(r"https?://[^\s\"'<>\\)\]]+")
 OPENER_NAMES = [
@@ -513,7 +514,7 @@ PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=
 textarea{width:100%;height:6rem;font:14px monospace}button,a.b{font:inherit;padding:.5rem 1rem;display:inline-block}
 code{word-break:break-all}.ok{color:#080}.err{color:#b00}</style>
 <h1>oauth-bridge</h1>
-<p><b>Step 1.</b> <a class=b href="__URL__" target=_blank rel=noopener>Open the sign-in page</a> and approve.</p>
+<p><b>Step 1.</b> <a class=b href="__URL__" target=_blank rel="noopener noreferrer">Open the sign-in page</a> and approve.</p>
 <p><b>Step 2.</b> The next page will say it cannot connect to <code>localhost:__PORT__</code>. That is expected.
 Copy the full address of that page and paste it here:</p>
 <form method=post><textarea name=cb placeholder="http://localhost:__PORT__/...?code=..." autofocus></textarea>
@@ -750,6 +751,10 @@ class Bridge:
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")  # the page URL contains the link token
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Content-Security-Policy", CSP)
                 self.end_headers()
                 self.wfile.write(data)
 
