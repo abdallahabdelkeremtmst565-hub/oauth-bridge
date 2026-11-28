@@ -39,7 +39,14 @@ class H(BaseHTTPRequestHandler):
         self.send_response(200); self.end_headers(); self.wfile.write(b"You can close this tab.")
 
 s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
-httpd = HTTPServer(("127.0.0.1", port), H)
+class FastHTTPServer(HTTPServer):
+    def server_bind(self):  # skip socket.getfqdn(), which can stall on macOS
+        import socketserver
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+httpd = FastHTTPServer(("127.0.0.1", port), H)
 httpd.timeout = 0.5
 verifier = secrets.token_urlsafe(48)
 challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
