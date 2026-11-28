@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -108,12 +109,28 @@ func resolveLocalStart(raw string) string {
 	return ""
 }
 
+// mayBeStartPage: only probe http://localhost:PORT[/]. Never probe the tool's own callback
+// address; a code-less hit there makes tools like oauth2c abort the login.
+func (b *Bridge) mayBeStartPage(raw string) bool {
+	if !isLocalStart(raw) {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
+		return false
+	}
+	port, _ := strconv.Atoi(u.Port())
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.signin == nil || b.signin.Port != port
+}
+
 func (b *Bridge) offerURL(raw string) {
 	raw = strings.TrimRight(raw, ".,;")
 	b.mu.Lock()
 	seen := b.seen[raw]
 	b.mu.Unlock()
-	if !seen && !looksLikeSignin(raw) && isLocalStart(raw) {
+	if !seen && !looksLikeSignin(raw) && b.mayBeStartPage(raw) {
 		for i := 0; i < 10; i++ {
 			if loc := resolveLocalStart(raw); loc != "" {
 				b.mu.Lock()
