@@ -1,7 +1,7 @@
 # oauth-bridge
 
 > **Pre-release (0.3.x, not tagged).** Still going through the test gate.
-> Verified on Linux (Python 3.10): 50 unit and end-to-end tests, a 17-check stress and abuse script, and real logins against a real OIDC server (Dex 2.46) with two real CLIs: `oauth2c` and `kubelogin` (kubectl oidc-login). A wrong `state` is refused, and two logins fighting for one callback port fail cleanly. The experimental Go port (`go/`) passes the same suite (50, 2 skipped: `--pty` and `--stdin-code`, which it does not have yet) plus its own Go tests.
+> Verified on Linux (Python 3.10): 51 unit and end-to-end tests, a 17-check stress and abuse script, and real logins against a real OIDC server (Dex 2.46) with two real CLIs: `oauth2c` and `kubelogin` (kubectl oidc-login). A wrong `state` is refused, and two logins fighting for one callback port fail cleanly. The experimental Go port (`go/`) passes the same suite (51, 2 skipped: `--pty` and `--stdin-code`, which it does not have yet) plus its own Go tests.
 > CI (measured on the latest run, not assumed): Python on Ubuntu and macOS (3.10, 3.12, 3.13) passes. Go on Ubuntu passes. Go on macOS first failed with a toolchain error from the Go 1.22 test binary on the macOS runner (`missing LC_UUID load command`, before any of this project's code ran); with the current stable Go it passes (vet, unit tests and build; the end-to-end suite on the Go binary was run on Linux only). **Windows fails**: the Go build and unit tests pass there, but the Python end-to-end suite fails (the tests assume POSIX tools, signals and file modes; for example `xdg-open` and mode 0700). Windows is not supported. macOS had failed earlier because Python's HTTP server stalled on a reverse-DNS lookup when binding; that is fixed. **Not verified yet:** macOS by hand (CI only), gh/glab/firebase/aws/az/rclone, Claude Code with a real account, and long soaks beyond a few minutes. A live `gh auth login --web` run completed with the bridge as a wrapper, but the device flow needs no callback, so the bridge only passed the text through and did not help with it. Treat anything the list below does not tie to a test as intended behaviour.
 
 Log in to a CLI on a machine that has no browser, without port forwarding and without editing the CLI.
@@ -53,7 +53,7 @@ token saved by the tool: yes
 1. Runs your command with a fake browser launcher on `PATH` and in `$BROWSER`, so `xdg-open`, `open`, and Python's `webbrowser` hand the URL to oauth-bridge instead of failing.
 2. Also reads URLs the tool prints, so tools that only print a link work too.
 3. Finds the loopback port in the `redirect_uri`, shows you the sign-in URL once, and waits.
-4. You paste the address of the page that failed to load (or just the `code`). It replays that to the tool's own listener on `127.0.0.1`.
+4. You paste the address of the page that failed to load (a bare `code` is refused unless you pass `--allow-bare-code`). It replays that to the tool's own listener on `127.0.0.1`.
 5. The tool finishes the login on its own and oauth-bridge returns its exit code.
 
 If the sign-in has no loopback redirect (device-code flows), it shows the link and gets out of the way.
@@ -174,7 +174,7 @@ Handback ([gethandback.com](https://gethandback.com/)) is a polished paid app fo
 | Agent / scripted use | not its focus | `--json` events, `--callback-file` |
 | Callback safety | n/a | localhost only, port and `state` checked, link expiry and lockout |
 | Tools that need a TTY | n/a | `--pty` |
-| Tests | not public | 50 tests, CI on Linux and macOS |
+| Tests | not public | 51 tests, CI on Linux and macOS |
 
 Where Handback is better: it has a native phone app with a history, a queue, and a zero-setup pairing QR. If you live on Apple devices and want that, buy it. If you are on Linux or Windows, in a container, or the one signing in is an agent, this is free and works there.
 
@@ -188,7 +188,7 @@ Where Handback is better: it has a native phone app with a history, a queue, and
 
 ## Tested
 
-`python -m unittest discover -s tests` runs 50 tests, including real end-to-end logins (OAuth 2.0 authorization code with PKCE) against a local test server and a stand-in CLI. They cover tools that call `xdg-open`, tools that use Python's `webbrowser`, tools that only print the URL, stdin paste, file hand-off, bare-code paste, a wrong `state`, a foreign host, a wrong port, device-code passthrough, exit codes, the `--web` page (including a wrong secret path and a bad paste), `--pty`, noisy pastes, the timeout warnings, `catch` finishing a real login by itself, one-time and expiring and locked links, and QR codes decoded by an independent reader. See `docs/demo.txt` for a recorded run.
+`python -m unittest discover -s tests` runs 51 tests, including real end-to-end logins (OAuth 2.0 authorization code with PKCE) against a local test server and a stand-in CLI. They cover tools that call `xdg-open`, tools that use Python's `webbrowser`, tools that only print the URL, stdin paste, file hand-off, bare-code paste, a wrong `state`, a foreign host, a wrong port, device-code passthrough, exit codes, the `--web` page (including a wrong secret path and a bad paste), `--pty`, noisy pastes, the timeout warnings, `catch` finishing a real login by itself, one-time and expiring and locked links, and QR codes decoded by an independent reader. See `docs/demo.txt` for a recorded run.
 
 Real-server checks (not in the unit suite, they need Dex and the CLIs installed): `oauth2c` against Dex finished a full login with the callback carried by the bridge; `kubelogin` did too. `kubelogin` opens a page on its own localhost listener that redirects to the real sign-in page, so the bridge follows that one loopback hop to find the link. A tampered `state` was refused in every case.
 
@@ -262,7 +262,7 @@ No real third-party provider (Google, GitHub, Microsoft, and so on) has been tes
 
 ## State check and `--allow-state-mismatch`
 
-By default the bridge forwards a callback only if its `state` equals the one in the sign-in URL. A missing or different `state` is refused. `--allow-state-mismatch` turns that off. That is unsafe: a callback from another login, or one crafted by someone else, gets forwarded, which opens the door to login CSRF and session fixation. The bridge prints a warning when the flag is on and again each time a mismatch is skipped (also as a JSON `warning` event). If the sign-in URL carries no `state` at all, the bridge cannot check anything and warns. A bare code pasted on its own is NOT checked: the bridge adds the expected state itself, so it only warns. Paste the full address of the failed page to get the state check.
+By default the bridge forwards a callback only if its `state` equals the one in the sign-in URL. A missing or different `state` is refused. `--allow-state-mismatch` turns that off. That is unsafe: a callback from another login, or one crafted by someone else, gets forwarded, which opens the door to login CSRF and session fixation. The bridge prints a warning when the flag is on and again each time a mismatch is skipped (also as a JSON `warning` event). If the sign-in URL carries no `state` at all, the bridge cannot check anything and warns. A bare code pasted on its own cannot be checked (the bridge would have to supply the state itself), so since this change it is **refused by default** when the sign-in URL has a state. Paste the full address of the failed page, or pass `--allow-bare-code` to accept a bare code without the check (it prints a warning).
 
 ## Limits
 
@@ -290,3 +290,9 @@ oauth-bridge -- gh auth login --web
 ```
 
 مجانية، ملف واحد، Python بدون مكتبات. بتبعت بس لـ `127.0.0.1` وعلى البورت اللي الأداة قالته، وبتتأكد من الـ `state`، ومبتشوفش ولا تحفظ أي token.
+
+## Changes since the last commit tested by the reviewer
+
+- A pasted bare code is refused by default (`--allow-bare-code` restores the old behaviour with a warning). Python and Go.
+- The web page sends `Referrer-Policy: no-referrer`, a restrictive CSP, `X-Frame-Options: DENY` and `nosniff`.
+- Added `SECURITY.md`. Test and CI wording fixed. More comparable projects listed.
