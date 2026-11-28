@@ -76,6 +76,21 @@ class Base(unittest.TestCase):
         p = os.path.join(self.home, "token")
         return (lambda f: f.read())(open(p)) if os.path.exists(p) else None
 
+    def _free(self):
+        import socket
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+
+    def _precomputed(self):
+        """port/state/verifier fixed up front so the callback URL is known before the tool starts."""
+        import base64, hashlib
+        port, state, ver = self._free(), "st-fixed-1", "v" * 50
+        ch = base64.urlsafe_b64encode(hashlib.sha256(ver.encode()).digest()).rstrip(b"=").decode()
+        auth = self.base + "/authorize?" + urllib.parse.urlencode({
+            "client_id": "fakecli", "response_type": "code", "state": state, "code_challenge": ch,
+            "code_challenge_method": "S256", "redirect_uri": f"http://localhost:{port}/callback"})
+        extra = ["--fixed-port", str(port), "--fixed-state", state, "--fixed-verifier", ver]
+        return extra, human_signs_in(auth), ver, port
+
     def login_via_file(self, mode, **kw):
         r = Run(["--json", "--callback-file", self.cb], self.cli(mode, **kw))
         ev = r.wait_event("signin_url")
@@ -117,7 +132,15 @@ class EndToEnd(Base):
         self.assertTrue(self.token().startswith("tok_"))
 
     def test_05_callback_url_flag(self):
-        # agent style: one process prints the URL, a second call delivers the callback
+        # real --callback-url: the callback is given on the command line, no file, no stdin
+        extra, final, ver, port = self._precomputed()
+        r = Run(["--json", "--callback-url", final], self.cli("print", extra=extra))
+        self.assertEqual(r.finish(), 0)
+        self.assertTrue(self.token().startswith("tok_"))
+        self.assertEqual(r.wait_event("callback_delivered")["status"], 200)
+
+    def test_05b_callback_file_flag(self):
+        # agent style: one process prints the URL, a second call delivers the callback via a file
         r = Run(["--json", "--callback-file", self.cb], self.cli("print"))
         ev = r.wait_event("signin_url")
         final = human_signs_in(ev["url"])
@@ -179,9 +202,28 @@ class EndToEnd(Base):
                                         capture_output=True).returncode, 127)
 
     def test_13_stale_code_cannot_be_replayed_twice(self):
-        r, rc = self.login_via_file("print")
-        self.assertEqual(rc, 0)
+        # deliver the same callback a second time through a reusable web link, then replay
+        # the used code at the token endpoint. Only one token may ever exist.
+        extra, final, ver, port = self._precomputed()
+        r = Run(["--json", "--web", "--reusable-link"], self.cli("print", extra=extra + ["--linger", "5"]))
+        r.wait_event("signin_url"); web = r.wait_event("web")["url"]
+        body = urllib.parse.urlencode({"cb": final}).encode()
+        urllib.request.urlopen(urllib.request.Request(web, data=body), timeout=30).read()
+        time.sleep(0.5)
         self.assertEqual(len(self.srv.state.tokens), 1)
+        try:  # second delivery of the same callback: the tool is done with it
+            urllib.request.urlopen(urllib.request.Request(web, data=body), timeout=30).read()
+        except Exception:
+            pass
+        self.assertEqual(len(self.srv.state.tokens), 1)
+        code = urllib.parse.parse_qs(urllib.parse.urlsplit(final).query)["code"][0]
+        data = urllib.parse.urlencode({"code": code, "code_verifier": ver, "client_id": "fakecli",
+                                       "redirect_uri": f"http://localhost:{port}/callback"}).encode()
+        with self.assertRaises(urllib.error.HTTPError) as c:
+            urllib.request.urlopen(urllib.request.Request(self.base + "/token", data=data), timeout=5)
+        self.assertEqual(c.exception.code, 400)
+        self.assertEqual(len(self.srv.state.tokens), 1)
+        r.p.kill()
 
 
 class Extras(Base):
@@ -303,7 +345,42 @@ class V3(Base):
         self.assertEqual(c.exception.code, 429)
         r.p.kill()
 
-    def test_34_catch_reports_busy_port_and_dead_bridge(self):
+    def test_33b_single_use_link_survives_simultaneous_posts(self):
+        extra, final, ver, port = self._precomputed()
+        r = Run(["--json", "--web"], self.cli("print", extra=extra + ["--linger", "3"]))
+        r.wait_event("signin_url"); web = r.wait_event("web")["url"]
+        body = urllib.parse.urlencode({"cb": final}).encode()
+        codes, gate = [], threading.Barrier(8)
+        def post():
+            gate.wait()
+            try:
+                codes.append(urllib.request.urlopen(urllib.request.Request(web, data=body), timeout=30).status)
+            except urllib.error.HTTPError as e:
+                codes.append(e.code)
+            except OSError:
+                codes.append("closed")
+        ths = [threading.Thread(target=post) for _ in range(8)]
+        [x.start() for x in ths]; [x.join() for x in ths]
+        time.sleep(0.5)
+        self.assertEqual(codes.count(200), 1, codes)
+        self.assertEqual(len([e for e in r.events if e["event"] == "callback_delivered"]), 1)
+        self.assertEqual(len(self.srv.state.tokens), 1)
+        r.p.kill()
+
+    def test_34a_catch_reports_busy_port(self):
+        import socket
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(1); busy = s.getsockname()[1]
+        r = Run(["--json", "--web"], self.cli("print", timeout=8))
+        try:
+            r.wait_event("signin_url"); web = r.wait_event("web")["url"]
+            out = subprocess.run(BRIDGE + ["catch", web, "--listen-port", str(busy)],
+                                 capture_output=True, text=True, timeout=20)
+            self.assertEqual(out.returncode, 3, out.stderr)
+            self.assertIn("busy", out.stderr.lower())
+        finally:
+            s.close(); r.p.kill()
+
+    def test_34_catch_reports_dead_bridge(self):
         import socket
         s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(1); p = s.getsockname()[1]
         out = subprocess.run(BRIDGE + ["catch", "http://127.0.0.1:%d/nope" % self._free_port()],
@@ -320,6 +397,22 @@ class V3(Base):
         self.assertIn("\x1b[30;47m", err)
         self.assertIn("oauth-bridge catch http://", err)
         self.assertIn("one-time link", err)
+
+
+class StateFlag(Base):
+    def test_flag_prints_startup_warning_and_event(self):
+        r = Run(["--json", "--allow-state-mismatch", "--callback-file", self.cb], self.cli("print", timeout=6))
+        ev = r.wait_event("warning")
+        self.assertIn("state", ev["message"])
+        time.sleep(0.5)
+        self.assertTrue(any("WARNING" in l for l in r.err), r.err)
+        r.p.kill()
+
+    def test_malformed_signin_url_from_tool_does_not_crash_bridge(self):
+        cmd = ["sh", "-c", "echo 'visit https://a.example/auth?redirect_uri=http%3A%2F%2Flocalhost%3Aabc%2F'; sleep 2"]
+        r = Run(["--json"], cmd)
+        self.assertEqual(r.finish(), 0)
+        self.assertFalse(any("Traceback" in l for l in r.err), r.err)
 
 
 class StdinCode(Base):
@@ -431,6 +524,38 @@ class Unit(unittest.TestCase):
                     "http://localhost:8085/?foo=1&state=abc", "http://localhost:8085/?code=1&state=nope", ""]:
             with self.assertRaises(ob.BridgeError, msg=bad):
                 ob.build_callback(bad, self.T)
+
+    def test_malformed_urls_raise_bridge_error_not_valueerror(self):
+        for u in ["https://a/b?redirect_uri=http%3A%2F%2Flocalhost%3Aabc%2F",
+                  "https://a/b?redirect_uri=http%3A%2F%2Flocalhost%3A99999%2F",
+                  "https://a/b?redirect_uri=http%3A%2F%2Flocalhost%3A-1%2F",
+                  "http://[::1/x?redirect_uri=http%3A%2F%2Flocalhost%3A1%2F"]:
+            with self.assertRaises(ob.BridgeError, msg=u):
+                ob.parse_auth_url(u)
+        for bad in ["http://localhost:abc/?code=1&state=abc", "http://localhost:99999/?code=1&state=abc",
+                    "http://[::1/?code=1&state=abc"]:
+            with self.assertRaises(ob.BridgeError, msg=bad):
+                ob.build_callback(bad, self.T)
+
+    def test_missing_state_is_refused_when_one_is_expected(self):
+        for bad in ["http://localhost:8085/?code=1", "code=1", "http://localhost:8085/?code=1&state="]:
+            with self.assertRaises(ob.BridgeError, msg=bad):
+                ob.build_callback(bad, self.T)
+
+    def test_allow_state_mismatch_accepts_but_warns(self):
+        w = []
+        for pasted in ["http://localhost:8085/?code=1", "http://localhost:8085/?code=1&state=other"]:
+            out = ob.build_callback(pasted, self.T, allow_state_mismatch=True, warn=w.append)
+            self.assertIn("code=1", out)
+        self.assertEqual(len(w), 2)
+        self.assertIn("forwarding it anyway", w[0])
+
+    def test_no_expected_state_warns(self):
+        w = []
+        T = dict(self.T, state=None)
+        ob.build_callback("http://localhost:8085/?code=1", T, warn=w.append)
+        self.assertEqual(len(w), 1)
+        self.assertIn("no state", w[0])
 
     def test_error_callbacks_are_forwarded(self):
         # access_denied must reach the tool so it can fail cleanly
