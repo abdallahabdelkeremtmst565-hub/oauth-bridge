@@ -21,6 +21,7 @@ import os
 import re
 import secrets
 import socket
+import socketserver
 import shutil
 import signal
 import stat
@@ -34,6 +35,17 @@ import urllib.parse
 import urllib.request
 
 __version__ = "0.3.0"
+
+class FastServer(http.server.ThreadingHTTPServer):
+    """ThreadingHTTPServer without the reverse-DNS lookup in server_bind, which can
+    stall for many seconds on macOS (socket.getfqdn)."""
+    daemon_threads = True
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name, self.server_port = host, port
+
 
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 URL_RE = re.compile(r"https?://[^\s\"'<>\\)\]]+")
@@ -444,7 +456,7 @@ def catch(argv):
             print("oauth-bridge catch: " + ("delivered " + msg if ok else "failed: " + msg), file=sys.stderr)
 
     servers = []
-    for host, cls in (("127.0.0.1", http.server.ThreadingHTTPServer), ("::1", http.server.ThreadingHTTPServer)):
+    for host, cls in (("127.0.0.1", FastServer), ("::1", FastServer)):
         try:
             if host == "::1":
                 class V6(cls):
@@ -735,7 +747,7 @@ class Bridge:
                 self._page()
 
         host = self.args.web_host
-        class Capped(http.server.ThreadingHTTPServer):
+        class Capped(FastServer):
             daemon_threads = True
             request_queue_size = 128
             slots = threading.BoundedSemaphore(64)  # at most 64 requests in flight
