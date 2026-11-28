@@ -18,6 +18,7 @@ ap.add_argument("--prompt-code", action="store_true")
 ap.add_argument("--fixed-port", type=int, default=0)      # lets a test precompute the callback URL
 ap.add_argument("--fixed-state", default="")
 ap.add_argument("--fixed-verifier", default="")
+ap.add_argument("--print-redirect", action="store_true")  # like oauth2c: echo our own callback address
 ap.add_argument("--linger", type=float, default=0)        # keep running after the login, like a slow tool
 a = ap.parse_args()
 
@@ -35,11 +36,14 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *x): pass
     def do_GET(self):
         u = urllib.parse.urlsplit(self.path)
-        if u.path == "/start" and a.mode == "startpage":
+        if u.path == "/" and a.mode == "startpage":
             self.send_response(302); self.send_header("Location", url); self.end_headers(); return
         if u.path != a.path:
             self.send_response(404); self.end_headers(); return
-        got.update({k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()})
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+        if "code" not in q and "error" not in q:
+            got["bad"] = 1   # a code-less hit on the callback: this tool would abort the login
+        got.update(q)
         self.send_response(200); self.end_headers(); self.wfile.write(b"You can close this tab.")
 
 s = socket.socket(); s.bind(("127.0.0.1", a.fixed_port)); port = s.getsockname()[1]; s.close()
@@ -61,7 +65,7 @@ url = a.server + "/authorize?" + urllib.parse.urlencode({
     "code_challenge": challenge, "code_challenge_method": "S256"})
 
 if a.mode == "startpage":  # like kubelogin: open our own local page, which redirects to the real sign-in
-    subprocess.run(["xdg-open", f"http://localhost:{port}/start"], check=False)
+    subprocess.run(["xdg-open", f"http://localhost:{port}/"], check=False)
 elif a.mode == "xdg":
     try:
         subprocess.run(["xdg-open", url], check=False)
@@ -71,6 +75,9 @@ elif a.mode == "webbrowser":
     webbrowser.open(url)
 else:
     print("Visit this URL to log in:\n" + url, flush=True)
+if a.print_redirect:
+    print(f"redirect_uri: {redirect}", flush=True)
+    print(f"redirect_uri: http://127.0.0.1:{port}{a.path}", flush=True)
 print(f"Waiting for login callback on port {port} ...", flush=True)
 
 if a.prompt_code:
@@ -81,8 +88,10 @@ if a.prompt_code:
     open(os.path.join(a.home, "token"), "w").write("tok_prompt")
     print("Logged in via prompt", flush=True); sys.exit(0)
 end = time.time() + a.timeout
-while time.time() < end and "code" not in got and "error" not in got:
+while time.time() < end and "code" not in got and "error" not in got and "bad" not in got:
     httpd.handle_request()
+if "bad" in got:
+    print("callback hit without a code, aborting", flush=True); sys.exit(6)
 if "code" not in got:
     print("Login timed out", flush=True); sys.exit(1)
 if got.get("state") != state:
