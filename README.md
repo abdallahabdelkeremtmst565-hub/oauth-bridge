@@ -1,7 +1,7 @@
 # oauth-bridge
 
 > **Pre-release (0.3.x, not tagged).** Still going through the test gate.
-> Verified on Linux (Python 3.10): 46 unit and end-to-end tests, a 17-check stress and abuse script, and real logins against a real OIDC server (Dex 2.46) with two real CLIs: `oauth2c` and `kubelogin` (kubectl oidc-login). A wrong `state` is refused, and two logins fighting for one callback port fail cleanly. The experimental Go port (`go/`) passes the same suite (46, 2 skipped: `--pty` and `--stdin-code`, which it does not have yet) plus its own Go tests. Go has not run on macOS CI.
+> Verified on Linux (Python 3.10): 47 unit and end-to-end tests, a 17-check stress and abuse script, and real logins against a real OIDC server (Dex 2.46) with two real CLIs: `oauth2c` and `kubelogin` (kubectl oidc-login). A wrong `state` is refused, and two logins fighting for one callback port fail cleanly. The experimental Go port (`go/`) passes the same suite (47, 2 skipped: `--pty` and `--stdin-code`, which it does not have yet) plus its own Go tests. Go has not run on macOS CI.
 > CI: Ubuntu and macOS (Python 3.10, 3.12, 3.13) all pass on the latest commit. macOS had failed before because Python's HTTP server stalled on a reverse-DNS lookup when binding; that is fixed. **Not verified yet:** Windows (the code has `.cmd` shims but has never been run), macOS by hand (CI only), gh/glab/firebase/aws/az/rclone, Claude Code with a real account (the sign-up was refused for a throwaway email), and long soaks beyond a few minutes. Treat anything the list below does not tie to a test as intended behaviour.
 
 Log in to a CLI on a machine that has no browser, without port forwarding and without editing the CLI.
@@ -174,7 +174,7 @@ Handback ([gethandback.com](https://gethandback.com/)) is a polished paid app fo
 | Agent / scripted use | not its focus | `--json` events, `--callback-file` |
 | Callback safety | n/a | localhost only, port and `state` checked, link expiry and lockout |
 | Tools that need a TTY | n/a | `--pty` |
-| Tests | not public | 46 tests, CI on Linux and macOS |
+| Tests | not public | 47 tests, CI on Linux and macOS |
 
 Where Handback is better: it has a native phone app with a history, a queue, and a zero-setup pairing QR. If you live on Apple devices and want that, buy it. If you are on Linux or Windows, in a container, or the one signing in is an agent, this is free and works there.
 
@@ -219,6 +219,7 @@ By default the bridge forwards a callback only if its `state` equals the one in 
 - The callback must arrive before the tool's listener times out (often 1 to 5 minutes).
 - Tools that open a hard-coded absolute browser path instead of `xdg-open`/`$BROWSER` are still caught if they print the URL.
 - It is a paste, not an automatic tunnel. That is the trade for working anywhere.
+- The bridge never probes a tool's own callback address (a code-less hit makes oauth2c abort; found and fixed in review, tested).
 - Single-use web links are checked, delivered and closed under one lock, so two simultaneous requests cannot both consume it (tested with 8 at once).
 - Windows has `.cmd` launcher shims in the code but is untested. `--pty` is Unix only.
 
