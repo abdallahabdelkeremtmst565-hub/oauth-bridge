@@ -15,6 +15,10 @@ ap.add_argument("--home", required=True)
 ap.add_argument("--path", default="/callback")
 ap.add_argument("--require-tty", action="store_true")
 ap.add_argument("--prompt-code", action="store_true")
+ap.add_argument("--fixed-port", type=int, default=0)      # lets a test precompute the callback URL
+ap.add_argument("--fixed-state", default="")
+ap.add_argument("--fixed-verifier", default="")
+ap.add_argument("--linger", type=float, default=0)        # keep running after the login, like a slow tool
 a = ap.parse_args()
 
 if a.require_tty and not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -38,7 +42,7 @@ class H(BaseHTTPRequestHandler):
         got.update({k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()})
         self.send_response(200); self.end_headers(); self.wfile.write(b"You can close this tab.")
 
-s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+s = socket.socket(); s.bind(("127.0.0.1", a.fixed_port)); port = s.getsockname()[1]; s.close()
 class FastHTTPServer(HTTPServer):
     def server_bind(self):  # skip socket.getfqdn(), which can stall on macOS
         import socketserver
@@ -48,9 +52,9 @@ class FastHTTPServer(HTTPServer):
 
 httpd = FastHTTPServer(("127.0.0.1", port), H)
 httpd.timeout = 0.5
-verifier = secrets.token_urlsafe(48)
+verifier = a.fixed_verifier or secrets.token_urlsafe(48)
 challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-state = secrets.token_urlsafe(12)
+state = a.fixed_state or secrets.token_urlsafe(12)
 redirect = f"http://localhost:{port}{a.path}"
 url = a.server + "/authorize?" + urllib.parse.urlencode({
     "client_id": "fakecli", "response_type": "code", "redirect_uri": redirect, "state": state,
@@ -91,3 +95,4 @@ except Exception as e:
     print("Token exchange failed:", e, flush=True); sys.exit(3)
 open(os.path.join(a.home, "token"), "w").write(resp["access_token"])
 print("Logged in", flush=True)
+time.sleep(a.linger)
