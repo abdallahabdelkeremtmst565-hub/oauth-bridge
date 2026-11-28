@@ -9,11 +9,12 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 ap = argparse.ArgumentParser()
 ap.add_argument("cmd")
 ap.add_argument("--server", required=True)
-ap.add_argument("--mode", default="xdg", choices=["xdg", "webbrowser", "print", "device"])
+ap.add_argument("--mode", default="xdg", choices=["xdg", "webbrowser", "print", "device", "startpage"])
 ap.add_argument("--timeout", type=int, default=20)
 ap.add_argument("--home", required=True)
 ap.add_argument("--path", default="/callback")
 ap.add_argument("--require-tty", action="store_true")
+ap.add_argument("--prompt-code", action="store_true")
 a = ap.parse_args()
 
 if a.require_tty and not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -30,6 +31,8 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *x): pass
     def do_GET(self):
         u = urllib.parse.urlsplit(self.path)
+        if u.path == "/start" and a.mode == "startpage":
+            self.send_response(302); self.send_header("Location", url); self.end_headers(); return
         if u.path != a.path:
             self.send_response(404); self.end_headers(); return
         got.update({k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()})
@@ -46,7 +49,9 @@ url = a.server + "/authorize?" + urllib.parse.urlencode({
     "client_id": "fakecli", "response_type": "code", "redirect_uri": redirect, "state": state,
     "code_challenge": challenge, "code_challenge_method": "S256"})
 
-if a.mode == "xdg":
+if a.mode == "startpage":  # like kubelogin: open our own local page, which redirects to the real sign-in
+    subprocess.run(["xdg-open", f"http://localhost:{port}/start"], check=False)
+elif a.mode == "xdg":
     try:
         subprocess.run(["xdg-open", url], check=False)
     except FileNotFoundError:
@@ -57,6 +62,13 @@ else:
     print("Visit this URL to log in:\n" + url, flush=True)
 print(f"Waiting for login callback on port {port} ...", flush=True)
 
+if a.prompt_code:
+    print("Paste code here if prompted > ", end="", flush=True)
+    line = sys.stdin.readline().strip()
+    if line != "PASTED-CODE-123":
+        print("bad code", flush=True); sys.exit(5)
+    open(os.path.join(a.home, "token"), "w").write("tok_prompt")
+    print("Logged in via prompt", flush=True); sys.exit(0)
 end = time.time() + a.timeout
 while time.time() < end and "code" not in got and "error" not in got:
     httpd.handle_request()
