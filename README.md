@@ -79,6 +79,19 @@ oauth-bridge --web 8765 -- gcloud auth login
 
 The page has the sign-in link and a box for the failed address. In Codespaces or over `ssh -L 8765:localhost:8765`, open that one forwarded port. The path has a random token, and it binds to `127.0.0.1` only.
 
+**Automatic finish, no paste** (`catch`). Run the bridge with a web page, then run `catch` on the laptop where your browser is:
+
+```
+# on the box
+oauth-bridge --web 8765 --qr -- gcloud auth login
+# on your laptop (any OS), with the box's port reachable, e.g. ssh -L 8765:localhost:8765 box
+oauth-bridge catch http://127.0.0.1:8765/<token>
+```
+
+`catch` listens on the same `localhost` port the tool chose, so when the browser lands on the "can't connect" page, `catch` answers it and carries the redirect to the box. The sign-in finishes by itself. This is the same idea as Handback's tunnel, with no app and no tailnet. It needs the laptop to reach the bridge page (SSH forward, LAN, Tailscale, or a forwarded Codespaces port).
+
+**Phone and QR.** `--qr` prints a QR code of the page link (built in, no library). With `--web-host 0.0.0.0` the link uses your LAN address, so a phone on the same network can scan it, open the sign-in link and paste the final address. The page link is random, **one time** (closed after a successful delivery), **expires** after 15 minutes (`--link-ttl`), and is **disabled after 5 bad pastes** (`--max-attempts`). On a shared network, treat it like a password.
+
 **Scripts and agents** (JSON events, file hand-off):
 
 ```
@@ -90,7 +103,7 @@ echo 'http://localhost:43617/callback?code=...&state=...' > /tmp/cb
 # {"event": "exit", "code": 0, "delivered": true}
 ```
 
-Options: `--callback-url URL` (deliver one callback), `--pty` (run the tool on a terminal, for tools that refuse to run without one), `--callback-timeout N` (warn when nothing arrived after N seconds), `--listener-wait N` (how long to retry the tool's port, default 20), `--timeout N` (kill the command), `--url-timeout N`.
+Options: `--callback-url URL` (deliver one callback), `--pty` (run the tool on a terminal, for tools that refuse to run without one), `--qr`, `--link-ttl N`, `--max-attempts N`, `--reusable-link`, `--public-host HOST`, `--callback-timeout N` (warn when nothing arrived after N seconds), `--listener-wait N` (how long to retry the tool's port, default 20), `--timeout N` (kill the command), `--url-timeout N`.
 
 ## Use cases
 
@@ -141,24 +154,25 @@ These are the shapes that fit; I have only run them against the local test serve
 
 ## Compared with Handback
 
-Handback is a paid app for the same problem ([gethandback.com](https://gethandback.com/), $7.99, Mac/iPhone/iPad, closed source, needs a tailnet). It is polished, and it does one thing this does not: it catches the localhost redirect on your phone and tunnels it back by itself, so there is no paste step.
+Handback ([gethandback.com](https://gethandback.com/)) is a polished paid app for the same problem: $7.99 for Mac, iPhone and iPad, with a free Engine binary for Linux and macOS boxes. It is closed source. Its Engine catches the sign-in link, the app shows it on your phone, and the app binds the callback port on your device and tunnels the redirect back to the box. A Tailscale tailnet is recommended; a trusted LAN or a TLS proxy also work. This table uses only what its public site, guides and support pages say.
 
 | | Handback | oauth-bridge |
 |---|---|---|
-| Price | $7.99 | free, MIT |
-| Source | closed | open |
-| Where it runs | Mac, iPhone, iPad | any OS with Python 3.10+ (Linux and macOS in CI) |
-| Needs | tailnet + the app on your phone | nothing else |
-| Browser used to sign in | the phone | any browser, any device, or an agent's cloud browser |
-| Changes the CLI | no | no |
-| Callback | automatic tunnel | paste, web page, or file hand-off |
-| Agent / scripted use | not its focus | `--json` events + `--callback-file` |
-| Checks the callback | n/a | localhost only, port and `state` verified |
+| Price | $7.99 app, free Engine | free |
+| Source | closed | open, MIT, one file |
+| Your device | iPhone, iPad, Mac app | any OS with Python 3.10+, any browser, or an agent's cloud browser |
+| Automatic callback | yes, in the app | yes, with `catch` (any OS); or paste, web page, or file |
+| Network | tailnet (recommended), LAN, or wss proxy | none for paste; SSH forward, LAN or tailnet for `catch` |
+| Phone link | in-app, push when the app is open | QR code + one-time expiring page |
+| Link history per machine | yes, on device | no |
+| Queue while the phone is away | 24 hours | no |
+| Service / default-browser shim | systemd, LaunchAgent, default browser | none: wraps one command, nothing installed |
+| Agent / scripted use | not its focus | `--json` events, `--callback-file` |
+| Callback safety | n/a | localhost only, port and `state` checked, link expiry and lockout |
 | Tools that need a TTY | n/a | `--pty` |
-| Timeouts and errors | n/a | `--callback-timeout`, `--listener-wait`, clear messages |
-| Tests / CI | not public | 25 tests, CI on Linux and macOS |
+| Tests | not public | 33 tests, CI on Linux and macOS |
 
-If you live on Apple devices and want zero paste, Handback is nicer. If you are on Linux, Windows, a container, or an agent, this is the one that works.
+Where Handback is better: it has a native phone app with a history, a queue, and a zero-setup pairing QR. If you live on Apple devices and want that, buy it. If you are on Linux or Windows, in a container, or the one signing in is an agent, this is free and works there.
 
 ## Safety
 
@@ -169,7 +183,7 @@ If you live on Apple devices and want zero paste, Handback is nicer. If you are 
 
 ## Tested
 
-`python -m unittest discover -s tests` runs 25 tests, including real end-to-end logins (OAuth 2.0 authorization code with PKCE) against a local test server and a stand-in CLI. They cover tools that call `xdg-open`, tools that use Python's `webbrowser`, tools that only print the URL, stdin paste, file hand-off, bare-code paste, a wrong `state`, a foreign host, a wrong port, device-code passthrough, exit codes, the `--web` page (including a wrong secret path and a bad paste), `--pty`, noisy pastes, and the timeout warnings. See `docs/demo.txt` for a recorded run.
+`python -m unittest discover -s tests` runs 33 tests, including real end-to-end logins (OAuth 2.0 authorization code with PKCE) against a local test server and a stand-in CLI. They cover tools that call `xdg-open`, tools that use Python's `webbrowser`, tools that only print the URL, stdin paste, file hand-off, bare-code paste, a wrong `state`, a foreign host, a wrong port, device-code passthrough, exit codes, the `--web` page (including a wrong secret path and a bad paste), `--pty`, noisy pastes, the timeout warnings, `catch` finishing a real login by itself, one-time and expiring and locked links, and QR codes decoded by an independent reader. See `docs/demo.txt` for a recorded run.
 
 Not tested yet: logins against real providers. The test server follows the spec; real CLIs may differ in small ways. Issues with the name of the CLI and what happened are welcome.
 
