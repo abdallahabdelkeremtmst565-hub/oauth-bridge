@@ -1,5 +1,10 @@
 # oauth-bridge
 
+> **Pre-release (0.3.0, not tagged).** Not yet through the full test gate.
+> Verified: 33 unit and end-to-end tests pass locally on Linux with Python 3.10, against a local spec-faithful OAuth test server and a stand-in CLI. CI on Linux and macOS is configured; its results are on the Actions tab.
+> **Not verified yet:** logins against real providers and real CLIs, stress and load tests, a full security review, Windows (the code has `.cmd` shims but has never been run), and the Go port (in progress, not released). Treat the feature list below as intended behaviour where it says nothing about a test.
+
+
 Log in to a CLI on a machine that has no browser, without port forwarding and without editing the CLI.
 
 ```
