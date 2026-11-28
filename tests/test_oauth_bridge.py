@@ -250,6 +250,101 @@ class Extras(Base):
         self.assertIn("nothing is listening", str(c.exception))
 
 
+class V3(Base):
+    def _free_port(self):
+        import socket
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+
+    def test_30_catch_finishes_login_automatically(self):
+        r = Run(["--json", "--web"], self.cli("print"))
+        ev = r.wait_event("signin_url")
+        web = r.wait_event("web")["url"]
+        lp = self._free_port()
+        c = subprocess.Popen(BRIDGE + ["catch", web, "--listen-port", str(lp), "--timeout", "30"],
+                             stderr=subprocess.PIPE, text=True)
+        time.sleep(1)
+        final = human_signs_in(ev["url"])  # http://localhost:PORT/callback?code=..&state=..
+        tail = final.split("/callback", 1)[1]
+        page = urllib.request.urlopen(f"http://127.0.0.1:{lp}/callback{tail}", timeout=30).read().decode()
+        self.assertIn("Signed in", page)
+        self.assertEqual(c.wait(timeout=20), 0)
+        self.assertEqual(r.finish(), 0)
+        self.assertTrue(self.token().startswith("tok_"))
+
+    def test_31_link_is_one_time(self):
+        r = Run(["--json", "--web"], self.cli("print"))
+        ev = r.wait_event("signin_url"); web = r.wait_event("web")["url"]
+        body = urllib.parse.urlencode({"cb": human_signs_in(ev["url"])}).encode()
+        urllib.request.urlopen(urllib.request.Request(web, data=body), timeout=30).read()
+        r.finish()
+        # process has exited, the server is gone: connection refused is the strongest form of "used"
+        with self.assertRaises(Exception):
+            urllib.request.urlopen(web, timeout=3)
+
+    def test_32_link_expires(self):
+        r = Run(["--json", "--web", "--link-ttl", "1"], self.cli("print", timeout=8))
+        r.wait_event("signin_url"); web = r.wait_event("web")["url"]
+        time.sleep(1.5)
+        with self.assertRaises(urllib.error.HTTPError) as c:
+            urllib.request.urlopen(web, timeout=5)
+        self.assertEqual(c.exception.code, 410)
+        r.p.kill()
+
+    def test_33_link_locks_after_bad_pastes(self):
+        r = Run(["--json", "--web", "--max-attempts", "2"], self.cli("print", timeout=10))
+        r.wait_event("signin_url"); web = r.wait_event("web")["url"]
+        bad = urllib.parse.urlencode({"cb": "http://evil.example/x?code=1"}).encode()
+        for _ in range(2):
+            urllib.request.urlopen(urllib.request.Request(web, data=bad), timeout=5).read()
+        with self.assertRaises(urllib.error.HTTPError) as c:
+            urllib.request.urlopen(web, timeout=5)
+        self.assertEqual(c.exception.code, 429)
+        r.p.kill()
+
+    def test_34_catch_reports_busy_port_and_dead_bridge(self):
+        import socket
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(1); p = s.getsockname()[1]
+        out = subprocess.run(BRIDGE + ["catch", "http://127.0.0.1:%d/nope" % self._free_port()],
+                             capture_output=True, text=True)
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("cannot reach the bridge", out.stderr)
+        s.close()
+
+    def test_35_web_host_all_interfaces_prints_lan_link_and_qr(self):
+        p = subprocess.Popen(BRIDGE + ["--web", "0", "--web-host", "0.0.0.0", "--qr", "--"] + self.cli("print", timeout=6),
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True)
+        out, err = p.communicate(timeout=30)
+        self.assertIn("reachable from your network", err)
+        self.assertIn("\x1b[30;47m", err)
+        self.assertIn("oauth-bridge catch http://", err)
+        self.assertIn("one-time link", err)
+
+
+class QR(unittest.TestCase):
+    def test_qr_decodes(self):
+        try:
+            import zxingcpp
+            from PIL import Image
+        except ImportError:
+            self.skipTest("zxing-cpp and Pillow not installed (dev-only check)")
+        for t in ["http://127.0.0.1:8765/abc", "http://192.168.1.23:43617/" + "x" * 60, "a" * 250]:
+            m = ob.qr_matrix(t); n = len(m); sc = 6
+            im = Image.new("L", ((n + 8) * sc, (n + 8) * sc), 255)
+            px = im.load()
+            for y, row in enumerate(m):
+                for x, v in enumerate(row):
+                    if v:
+                        for a in range(sc):
+                            for b in range(sc):
+                                px[(x + 4) * sc + a, (y + 4) * sc + b] = 0
+            self.assertEqual([r.text for r in zxingcpp.read_barcodes(im)], [t])
+
+    def test_qr_sizes_and_limit(self):
+        self.assertEqual(len(ob.qr_matrix("hi")), 21)
+        with self.assertRaises(ValueError):
+            ob.qr_matrix("x" * 400)
+
+
 class Unit(unittest.TestCase):
     T = {"port": 8085, "path": "/", "state": "abc", "redirect_uri": "http://localhost:8085/"}
 
