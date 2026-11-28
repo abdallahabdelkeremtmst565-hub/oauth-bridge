@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "oauth-bridge"
+version = "0.2.0"
+description = "Finish a localhost OAuth login on a machine with no browser: wrap any login command."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.8"
+classifiers = ["License :: OSI Approved :: MIT License", "Environment :: Console"]
+
+[project.scripts]
+oauth-bridge = "oauth_bridge:main"
+
+[tool.setuptools]
+py-modules = ["oauth_bridge"]
