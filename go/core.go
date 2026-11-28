@@ -127,6 +127,9 @@ func buildCallback(pasted string, t *Target, allowState bool, warn func(string))
 	case strings.Contains(pasted, "="):
 		path, query = t.Path, strings.TrimLeft(pasted, "?")
 	default:
+		if warn != nil && t.State != "" {
+			warn("WARNING: you pasted a bare code, so the state check cannot run (the bridge supplies the state itself). Paste the full address of the failed page to get the check.")
+		}
 		path = t.Path
 		v := url.Values{"code": {pasted}}
 		if t.State != "" {
