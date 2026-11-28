@@ -297,7 +297,7 @@ const pageHTML = `<!doctype html><meta charset=utf-8><meta name=viewport content
 textarea{width:100%;height:6rem;font:14px monospace}button,a.b{font:inherit;padding:.5rem 1rem;display:inline-block}
 code{word-break:break-all}.ok{color:#080}.err{color:#b00}</style>
 <h1>oauth-bridge</h1>
-<p><b>Step 1.</b> <a class=b href="__URL__" target=_blank rel=noopener>Open the sign-in page</a> and approve.</p>
+<p><b>Step 1.</b> <a class=b href="__URL__" target=_blank rel="noopener noreferrer">Open the sign-in page</a> and approve.</p>
 <p><b>Step 2.</b> The next page will say it cannot connect to <code>localhost:__PORT__</code>. That is expected.
 Copy the full address of that page and paste it here:</p>
 <form method=post><textarea name=cb placeholder="http://localhost:__PORT__/...?code=..." autofocus></textarea>
@@ -326,6 +326,10 @@ func (b *Bridge) startWeb() error {
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Referrer-Policy", "no-referrer") // the page URL contains the link token
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("X-Frame-Options", "DENY")
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 			io.WriteString(w, body)
 		}
 		if r.Method == "GET" {
