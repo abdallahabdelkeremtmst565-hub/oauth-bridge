@@ -1,3 +1,4 @@
+import shutil
 import json, os, signal, stat, subprocess, sys, tempfile, threading, time, unittest, urllib.parse, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -326,6 +327,30 @@ class V3(Base):
         self.assertEqual(c.wait(timeout=20), 0)
         self.assertEqual(r.finish(), 0)
         self.assertTrue(self.token().startswith("tok_"))
+
+    @unittest.skipUnless(shutil.which("socat"), "needs socat to stand in for a port forward")
+    def test_30b_catch_through_a_port_forward(self):
+        """catch reaches the bridge only through a forwarded port (socat stands in for ssh -L / a tunnel)."""
+        r = Run(["--json", "--web"], self.cli("print"))
+        ev = r.wait_event("signin_url")
+        web = r.wait_event("web")["url"]
+        u = urllib.parse.urlsplit(web)
+        fwd = self._free_port()
+        sc = subprocess.Popen(["socat", f"TCP-LISTEN:{fwd},bind=127.0.0.1,reuseaddr,fork", f"TCP:{u.hostname}:{u.port}"])
+        try:
+            lp = self._free_port()
+            c = subprocess.Popen(BRIDGE + ["catch", f"http://127.0.0.1:{fwd}{u.path}", "--listen-port", str(lp), "--timeout", "30"],
+                                 stderr=subprocess.PIPE, text=True)
+            time.sleep(1)
+            final = human_signs_in(ev["url"])
+            tail = final.split("/callback", 1)[1]
+            page = urllib.request.urlopen(f"http://127.0.0.1:{lp}/callback{tail}", timeout=30).read().decode()
+            self.assertIn("Callback sent to the tool", page)
+            self.assertEqual(c.wait(timeout=20), 0)
+            self.assertEqual(r.finish(), 0)
+            self.assertTrue(self.token().startswith("tok_"))
+        finally:
+            sc.terminate(); sc.wait(timeout=5)
 
     def test_31_link_is_one_time(self):
         r = Run(["--json", "--web"], self.cli("print"))
