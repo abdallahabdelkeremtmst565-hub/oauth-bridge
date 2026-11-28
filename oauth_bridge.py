@@ -142,7 +142,10 @@ def build_callback(pasted, target, allow_state_mismatch=False, warn=None):
     elif "=" in pasted:
         path, query = target["path"], pasted.lstrip("?")
     else:
-        # bare authorization code
+        # bare authorization code: the bridge adds the expected state itself, so state is NOT checked
+        if warn and target.get("state"):
+            warn("WARNING: you pasted a bare code, so the state check cannot run (the bridge supplies the state itself). "
+                 "Paste the full address of the failed page to get the check.")
         path = target["path"]
         q = {"code": pasted}
         if target.get("state"):
