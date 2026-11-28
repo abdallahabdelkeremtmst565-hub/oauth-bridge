@@ -1,8 +1,8 @@
 # oauth-bridge
 
 > **Pre-release (0.3.x, not tagged).** Still going through the test gate.
-> Verified on Linux (Python 3.10): 47 unit and end-to-end tests, a 17-check stress and abuse script, and real logins against a real OIDC server (Dex 2.46) with two real CLIs: `oauth2c` and `kubelogin` (kubectl oidc-login). A wrong `state` is refused, and two logins fighting for one callback port fail cleanly. The experimental Go port (`go/`) passes the same suite (47, 2 skipped: `--pty` and `--stdin-code`, which it does not have yet) plus its own Go tests. Go has not run on macOS CI.
-> CI: Ubuntu and macOS (Python 3.10, 3.12, 3.13) all pass on the latest commit. macOS had failed before because Python's HTTP server stalled on a reverse-DNS lookup when binding; that is fixed. **Not verified yet:** Windows (the code has `.cmd` shims but has never been run), macOS by hand (CI only), gh/glab/firebase/aws/az/rclone, Claude Code with a real account (the sign-up was refused for a throwaway email), and long soaks beyond a few minutes. Treat anything the list below does not tie to a test as intended behaviour.
+> Verified on Linux (Python 3.10): 50 unit and end-to-end tests, a 17-check stress and abuse script, and real logins against a real OIDC server (Dex 2.46) with two real CLIs: `oauth2c` and `kubelogin` (kubectl oidc-login). A wrong `state` is refused, and two logins fighting for one callback port fail cleanly. The experimental Go port (`go/`) passes the same suite (50, 2 skipped: `--pty` and `--stdin-code`, which it does not have yet) plus its own Go tests. Go has not run on macOS CI.
+> CI: the workflow now also runs Go (Ubuntu, macOS) and an experimental Windows job; results for these are listed below once they have run. Ubuntu and macOS Python (3.10, 3.12, 3.13) passed on the previous commit. macOS had failed before because Python's HTTP server stalled on a reverse-DNS lookup when binding; that is fixed. **Not verified yet:** Windows (the code has `.cmd` shims but has never been run), macOS by hand (CI only), gh/glab/firebase/aws/az/rclone, Claude Code with a real account (the sign-up was refused for a throwaway email), and long soaks beyond a few minutes. Treat anything the list below does not tie to a test as intended behaviour.
 
 Log in to a CLI on a machine that has no browser, without port forwarding and without editing the CLI.
 
@@ -41,7 +41,7 @@ The browser will end on http://localhost:45205/... and say it can't connect.
 That is expected. Copy the full address of that page and paste it here.
 (Agents: write it to /tmp/tmpdm6ucvzp/cb)
 
-oauth-bridge: callback delivered (HTTP 200). Waiting for the tool to finish...
+oauth-bridge: callback sent and accepted by the tool (HTTP 200). That only means the request arrived; the login is done when the tool says so. Waiting for the tool to finish...
 Logged in
 
 exit code: 0
@@ -174,7 +174,7 @@ Handback ([gethandback.com](https://gethandback.com/)) is a polished paid app fo
 | Agent / scripted use | not its focus | `--json` events, `--callback-file` |
 | Callback safety | n/a | localhost only, port and `state` checked, link expiry and lockout |
 | Tools that need a TTY | n/a | `--pty` |
-| Tests | not public | 47 tests, CI on Linux and macOS |
+| Tests | not public | 50 tests, CI on Linux and macOS |
 
 Where Handback is better: it has a native phone app with a history, a queue, and a zero-setup pairing QR. If you live on Apple devices and want that, buy it. If you are on Linux or Windows, in a container, or the one signing in is an agent, this is free and works there.
 
@@ -197,6 +197,46 @@ Real-server checks (not in the unit suite, they need Dex and the CLIs installed)
 Not tested yet: other real CLIs and providers. Issues with the name of the CLI and what happened are welcome.
 
 Known gap: tools that use the device flow (for example `gh auth login --web`) print a code and a fixed URL and need no callback. The bridge passes that text through but does not yet treat it as a sign-in link.
+
+## Using `--web` over a network: use an encrypted tunnel
+
+By default the web page listens on localhost only. If you bind it to a network address (`--web-host 0.0.0.0`), the page, the one-time link and whatever you paste (it contains an authorization code) travel over plain HTTP. Anyone on that network path can read them, and anyone who gets the link before you can try it. The link is single-use, long and random, but it is not encrypted. Do not expose it on the internet or a shared network directly.
+
+Recommended: keep it on localhost and reach it through an encrypted, access-restricted tunnel.
+
+```bash
+# 1. SSH local forward (simplest if you already SSH into the box):
+ssh -L 8765:127.0.0.1:8765 you@the-box
+#    on the box:  oauth-bridge --web 8765 -- <the login command>
+#    on your laptop: open http://127.0.0.1:8765/<token> from the link the bridge prints
+
+# 2. Tailscale: bind to the tailnet address only, reachable only by your devices.
+oauth-bridge --web 8765 --web-host "$(tailscale ip -4)" -- <the login command>
+
+# 3. Cloudflare Tunnel / any TLS reverse proxy: put access control (for example Cloudflare Access)
+#    in front of it, and keep --link-ttl short.
+```
+
+Use `--link-ttl` and `--max-attempts` as well. These recipes are documented here but not tested end to end in this repo's CI.
+
+## How this compares (from the other projects' own docs)
+
+I read each project's README. Where I could not find a project, I say so instead of guessing.
+
+| | oauth-bridge | gclpr ([repo](https://github.com/rupor-github/gclpr)) |
+|---|---|---|
+| What it is | Wraps one login command, catches the sign-in link, replays the pasted localhost callback | Signed clipboard and browser-open service over localhost, meant to be used through an SSH port forward |
+| Moves the OAuth callback for you | Yes, by paste, `--web` page, or `catch` | Its docs describe OAuth and browser tunnelling; setup is a key pair, a trusted-keys file and an SSH forward |
+| Setup | None on the browser machine for the paste flow | Key pair on the client, trusted key on the server, SSH forwarding |
+| Auth between machines | One-time random link (plain HTTP unless you tunnel it, see above) | Every request is signed with a private key |
+| Windows | Untested | Documented, with a tray app |
+| Where oauth-bridge is weaker | You copy and paste a URL; gclpr, once set up, is smoother and its transport is authenticated by keys | |
+
+"remdev" and "Remote Loopback Auth Relay" (named in a review): I searched and could not identify a project under those names, so they are not compared. Send the links and I will add them.
+
+## What "delivered" means
+
+The bridge replays the callback to the tool's listener. A 2xx or 3xx answer means the request arrived and the tool accepted it. That is not proof the login finished: the tool still has to exchange the code and save its token. A 4xx or 5xx answer is reported as a failure (`callback_rejected` event, the web page and `catch` show the error) and the one-time link is not consumed. Watch the tool's own exit code for the real result.
 
 ## What is tested where
 
