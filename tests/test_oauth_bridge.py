@@ -149,12 +149,20 @@ class EndToEnd(Base):
         self.assertEqual(r.wait_event("callback_delivered")["status"], 200)
 
     def test_06_bare_code_paste(self):
-        r = Run(["--json", "--callback-file", self.cb], self.cli("print"))
+        r = Run(["--json", "--allow-bare-code", "--callback-file", self.cb], self.cli("print"))
         ev = r.wait_event("signin_url")
         code = urllib.parse.parse_qs(urllib.parse.urlsplit(human_signs_in(ev["url"])).query)["code"][0]
         open(self.cb, "w").write(code)
         self.assertEqual(r.finish(), 0)
         self.assertTrue(self.token().startswith("tok_"))
+
+    def test_06b_bare_code_refused_by_default(self):
+        r = Run(["--json", "--callback-file", self.cb], self.cli("print", timeout=8))
+        ev = r.wait_event("signin_url")
+        code = urllib.parse.parse_qs(urllib.parse.urlsplit(human_signs_in(ev["url"])).query)["code"][0]
+        open(self.cb, "w").write(code)
+        r.finish()
+        self.assertIsNone(self.token())
 
     def test_07_custom_callback_path(self):
         r, rc = self.login_via_file("print", extra=["--path", "/auth/callback"])
