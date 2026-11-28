@@ -237,7 +237,7 @@ class Extras(Base):
         final = human_signs_in(ev["url"])
         body = urllib.parse.urlencode({"cb": final}).encode()
         out = urllib.request.urlopen(urllib.request.Request(web, data=body), timeout=30).read().decode()
-        self.assertIn("delivered", out)
+        self.assertIn("accepted by the tool", out)
         self.assertEqual(r.finish(), 0)
         self.assertTrue(self.token().startswith("tok_"))
 
@@ -310,7 +310,7 @@ class V3(Base):
         final = human_signs_in(ev["url"])  # http://localhost:PORT/callback?code=..&state=..
         tail = final.split("/callback", 1)[1]
         page = urllib.request.urlopen(f"http://127.0.0.1:{lp}/callback{tail}", timeout=30).read().decode()
-        self.assertIn("Signed in", page)
+        self.assertIn("Callback sent to the tool", page)
         self.assertEqual(c.wait(timeout=20), 0)
         self.assertEqual(r.finish(), 0)
         self.assertTrue(self.token().startswith("tok_"))
@@ -397,6 +397,41 @@ class V3(Base):
         self.assertIn("\x1b[30;47m", err)
         self.assertIn("oauth-bridge catch http://", err)
         self.assertIn("one-time link", err)
+
+
+class ToolRefusesCallback(Base):
+    def _refused(self, status):
+        extra, final, ver, port = self._precomputed()
+        r = Run(["--json", "--web"], self.cli("print", timeout=10, extra=extra + ["--respond-status", str(status)]))
+        r.wait_event("signin_url"); web = r.wait_event("web")["url"]
+        body = urllib.parse.urlencode({"cb": final}).encode()
+        with self.assertRaises(urllib.error.HTTPError) as c:
+            urllib.request.urlopen(urllib.request.Request(web + "/cb", data=body), timeout=30)
+        self.assertEqual(c.exception.code, 400)
+        j = json.loads(c.exception.read())
+        self.assertFalse(j["ok"])
+        self.assertIn(f"HTTP {status}", j["message"])
+        ev = r.wait_event("callback_rejected")
+        self.assertEqual(ev["status"], status)
+        self.assertFalse(any(e["event"] == "callback_delivered" for e in r.events))
+        # the link was not consumed by the refused callback
+        self.assertEqual(urllib.request.urlopen(web, timeout=5).status, 200)
+        r.p.kill()
+
+    def test_tool_answers_400_is_not_a_delivery(self): self._refused(400)
+    def test_tool_answers_500_is_not_a_delivery(self): self._refused(500)
+
+    def test_accepted_callback_message_does_not_claim_login_succeeded(self):
+        r = Run(["--callback-file", self.cb], self.cli("print"))
+        end = time.time() + 15
+        while time.time() < end:
+            if any("/authorize" in l for l in r.err):
+                break
+            time.sleep(0.1)
+        u = next(l.strip() for l in r.err if l.strip().startswith("http") and "/authorize" in l)
+        open(self.cb, "w").write(human_signs_in(u))
+        self.assertEqual(r.finish(), 0)
+        self.assertIn("only means the request arrived", "".join(r.err))
 
 
 class NoProbeOfCallback(Base):
