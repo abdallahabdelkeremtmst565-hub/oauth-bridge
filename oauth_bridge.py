@@ -669,6 +669,16 @@ class Bridge:
             return False, "no sign-in URL has been seen yet"
         try:
             url = build_callback(pasted, target, self.args.allow_state_mismatch, warn=self.warn, allow_bare_code=self.args.allow_bare_code)
+            cb_qs = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            prov_err = (cb_qs.get("error") or [None])[0]
+            prov_desc = (cb_qs.get("error_description") or [""])[0]
+            if prov_err:
+                # the provider refused (access_denied, temporarily_unavailable, ...): name it for the
+                # user, then still forward it so the tool can stop waiting and fail cleanly
+                self.emit("provider_error", error=prov_err, description=prov_desc)
+                self.say(f"oauth-bridge: the provider refused the sign-in: {prov_err}"
+                         + (f" ({prov_desc})" if prov_desc else "")
+                         + ". Forwarding that to the tool so it can stop waiting...")
             status = replay(url, wait=self.args.listener_wait)
         except BridgeError as e:
             self.emit("error", message=str(e))
@@ -678,11 +688,20 @@ class Bridge:
             # the request arrived, but the tool refused it: not a delivery, the link stays usable
             msg = (f"the tool's listener answered HTTP {status}, so it did not accept this callback "
                    "(expired or reused code, wrong path, or a tool error). Check the tool's own output")
+            if prov_err:
+                msg = (f"the provider refused the sign-in: {prov_err}"
+                       + (f" ({prov_desc})" if prov_desc else "") + ". The refusal was forwarded; " + msg)
             self.emit("callback_rejected", status=status, message=msg)
             self.say(f"oauth-bridge: {msg}")
             return False, msg
         self.delivered = True
         self.emit("callback_delivered", status=status)
+        if prov_err:
+            msg = (f"the provider refused the sign-in: {prov_err}"
+                   + (f" ({prov_desc})" if prov_desc else "")
+                   + f". The refusal was passed to the tool (HTTP {status}); the login did not complete. Start over to try again")
+            self.say(f"oauth-bridge: {msg}")
+            return True, msg
         self.say(f"oauth-bridge: callback sent and accepted by the tool (HTTP {status}). That only means the request arrived; "
                  "the login is done when the tool says so. Waiting for the tool to finish...")
         return True, f"callback accepted by the tool (HTTP {status}); the login is finished only when the tool reports it"
