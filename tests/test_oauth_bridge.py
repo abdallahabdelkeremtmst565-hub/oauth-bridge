@@ -455,6 +455,23 @@ class ToolRefusesCallback(Base):
         self.assertEqual(urllib.request.urlopen(web, timeout=5).status, 200)
         r.p.kill()
 
+    @unittest.skipIf(IS_BIN, "provider_error event is only in the Python version so far")
+    def test_provider_error_is_named_for_the_user(self):
+        extra, final, ver, port = self._precomputed()
+        r = Run(["--json", "--web"], self.cli("print", timeout=10, extra=extra))
+        r.wait_event("signin_url"); web = r.wait_event("web")["url"]
+        denied = (f"http://localhost:{port}/callback?" + urllib.parse.urlencode(
+            {"error": "access_denied", "error_description": "The user cancelled", "state": "st-fixed-1"}))
+        body = urllib.parse.urlencode({"cb": denied}).encode()
+        j = json.loads(urllib.request.urlopen(urllib.request.Request(web + "/cb", data=body), timeout=30).read())
+        self.assertTrue(j["ok"])
+        self.assertIn("access_denied", j["message"])
+        self.assertIn("The user cancelled", j["message"])
+        ev = r.wait_event("provider_error")
+        self.assertEqual(ev["error"], "access_denied")
+        self.assertEqual(ev["description"], "The user cancelled")
+        r.p.kill()
+
     def test_tool_answers_400_is_not_a_delivery(self): self._refused(400)
     def test_tool_answers_500_is_not_a_delivery(self): self._refused(500)
 
